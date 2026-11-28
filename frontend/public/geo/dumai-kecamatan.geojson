@@ -1,0 +1,172 @@
+{
+  "type": "FeatureCollection",
+  "name": "dumai-kecamatan",
+  "crs": {
+    "type": "name",
+    "properties": {
+      "name": "urn:ogc:def:crs:OGC:1.3:CRS84"
+    }
+  },
+  "features": [
+    {
+      "type": "Feature",
+      "properties": {
+        "id": "dumai-barat",
+        "kode": "14.72.01",
+        "name": "Dumai Barat",
+        "luas_km2": 26.4,
+        "ibukota": "Purnama"
+      },
+      "geometry": {
+        "type": "Polygon",
+        "coordinates": [
+          [
+            [101.378, 1.688],
+            [101.425, 1.692],
+            [101.432, 1.670],
+            [101.420, 1.650],
+            [101.385, 1.655],
+            [101.378, 1.688]
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "id": "dumai-timur",
+        "kode": "14.72.02",
+        "name": "Dumai Timur",
+        "luas_km2": 52.8,
+        "ibukota": "Teluk Binjai"
+      },
+      "geometry": {
+        "type": "Polygon",
+        "coordinates": [
+          [
+            [101.455, 1.695],
+            [101.520, 1.685],
+            [101.515, 1.635],
+            [101.460, 1.640],
+            [101.448, 1.668],
+            [101.455, 1.695]
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "id": "dumai-kota",
+        "kode": "14.72.05",
+        "name": "Dumai Kota",
+        "luas_km2": 14.8,
+        "ibukota": "Rimba Sekampung"
+      },
+      "geometry": {
+        "type": "Polygon",
+        "coordinates": [
+          [
+            [101.425, 1.692],
+            [101.455, 1.695],
+            [101.448, 1.668],
+            [101.432, 1.670],
+            [101.425, 1.692]
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "id": "dumai-selatan",
+        "kode": "14.72.06",
+        "name": "Dumai Selatan",
+        "luas_km2": 72.1,
+        "ibukota": "Bukit Datuk"
+      },
+      "geometry": {
+        "type": "Polygon",
+        "coordinates": [
+          [
+            [101.385, 1.655],
+            [101.420, 1.650],
+            [101.460, 1.640],
+            [101.465, 1.580],
+            [101.395, 1.585],
+            [101.385, 1.655]
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "id": "bukit-kapur",
+        "kode": "14.72.03",
+        "name": "Bukit Kapur",
+        "luas_km2": 268.4,
+        "ibukota": "Bukit Nenas"
+      },
+      "geometry": {
+        "type": "Polygon",
+        "coordinates": [
+          [
+            [101.320, 1.585],
+            [101.465, 1.580],
+            [101.515, 1.635],
+            [101.540, 1.520],
+            [101.350, 1.510],
+            [101.320, 1.585]
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "id": "medang-kampai",
+        "kode": "14.72.04",
+        "name": "Medang Kampai",
+        "luas_km2": 194.2,
+        "ibukota": "Teluk Makmur"
+      },
+      "geometry": {
+        "type": "Polygon",
+        "coordinates": [
+          [
+            [101.520, 1.685],
+            [101.680, 1.640],
+            [101.650, 1.540],
+            [101.540, 1.520],
+            [101.515, 1.635],
+            [101.520, 1.685]
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "id": "sungai-sembilan",
+        "kode": "14.72.07",
+        "name": "Sungai Sembilan",
+        "luas_km2": 962.5,
+        "ibukota": "Lubuk Gaung"
+      },
+      "geometry": {
+        "type": "Polygon",
+        "coordinates": [
+          [
+            [101.180, 1.760],
+            [101.378, 1.688],
+            [101.385, 1.655],
+            [101.320, 1.585],
+            [101.210, 1.620],
+            [101.180, 1.760]
+          ]
+        ]
+      }
+    }
+  ]
+}

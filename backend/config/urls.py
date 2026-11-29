@@ -30,8 +30,14 @@ urlpatterns = [
     path("api/users/", include("authentication.user_urls")),
 
     path("api/prediction/", include("prediction.urls")),
+    path("api/analysis/", include("analysis.urls")),
+
     path("api/dashboard/", include("dashboard.urls")),
     path("api/", include("data_management.urls")),
 
-    path("import-wilayah/", import_wilayah_page, name="import-wilayah-page"),
+    path(
+        "import-wilayah/",
+        import_wilayah_page,
+        name="import-wilayah-page",
+    ),
 ]

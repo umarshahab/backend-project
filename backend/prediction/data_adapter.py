@@ -1,0 +1,452 @@
+
+import pandas as pd
+
+from django.db import connection
+
+
+# ============================================================
+# KONFIGURASI
+# ============================================================
+
+JUMLAH_KELURAHAN = 36
+JUMLAH_KECAMATAN = 7
+
+KOLOM_NUMERIK_KELURAHAN = [
+    "bansos_pbi_jk",
+    "bansos_pkh",
+    "bansos_sembako",
+    "disabilitas_grand_total",
+    "penduduk_jumlah_penduduk",
+]
+
+KOLOM_WAJIB_KELURAHAN = [
+    "kode_wilayah",
+    "nama_sumber",
+    "kecamatan_induk",
+    *KOLOM_NUMERIK_KELURAHAN,
+]
+
+
+# ============================================================
+# HELPER QUERY
+# ============================================================
+
+def execute_query(sql):
+    """
+    Menjalankan SQL dan mengembalikan hasil dalam DataFrame.
+    """
+
+    with connection.cursor() as cursor:
+        cursor.execute(sql)
+
+        columns = [col[0] for col in cursor.description]
+        rows = cursor.fetchall()
+
+    return pd.DataFrame(rows, columns=columns)
+
+
+# ============================================================
+# DATA KELURAHAN
+# ============================================================
+
+def get_data_kelurahan():
+    """
+    Mengambil data 36 kelurahan untuk kebutuhan model K-Means.
+
+    Sumber:
+    - wilayah
+    - bantuan_sosial
+    - disabilitas
+    - penduduk_jenis_kelamin
+
+    Hanya mengambil wilayah KELURAHAN.
+    Data kecamatan dan kota tidak dicampurkan.
+    """
+
+    sql = """
+        SELECT
+            w.kode_wilayah,
+            w.nama_wilayah AS nama_sumber,
+            k.nama_wilayah AS kecamatan_induk,
+
+            b.jumlah_pbi_jk AS bansos_pbi_jk,
+            b.jumlah_bansos_pkh AS bansos_pkh,
+            b.jumlah_bansos_sembako AS bansos_sembako,
+
+            d.grand_total AS disabilitas_grand_total,
+
+            p.jumlah AS penduduk_jumlah_penduduk
+
+        FROM wilayah w
+
+        INNER JOIN wilayah k
+            ON k.kode_wilayah = LEFT(w.kode_wilayah, 6)
+            AND k.tingkat_wilayah = 'KECAMATAN'
+
+        LEFT JOIN bantuan_sosial b
+            ON b.kode_wilayah = w.kode_wilayah
+
+        LEFT JOIN disabilitas d
+            ON d.kode_wilayah = w.kode_wilayah
+
+        LEFT JOIN penduduk_jenis_kelamin p
+            ON p.kode_wilayah = w.kode_wilayah
+
+        WHERE w.tingkat_wilayah = 'KELURAHAN'
+
+        ORDER BY w.kode_wilayah
+    """
+
+    return execute_query(sql)
+
+
+# ============================================================
+# DATA KECAMATAN
+# ============================================================
+
+def get_data_kecamatan():
+    """
+    Mengambil identitas 7 kecamatan di Kota Dumai.
+
+    Data indikator pendidikan belum dimasukkan karena
+    tabel kerusakan sarana pendidikan masih kosong.
+    """
+
+    sql = """
+        SELECT
+            kode_wilayah,
+            nama_wilayah AS nama_kecamatan
+
+        FROM wilayah
+
+        WHERE tingkat_wilayah = 'KECAMATAN'
+
+        ORDER BY kode_wilayah
+    """
+
+    return execute_query(sql)
+
+
+# ============================================================
+# DATA IMUNISASI
+# ============================================================
+
+def get_data_imunisasi():
+    """
+    Mengambil data imunisasi berdasarkan wilayah.
+
+    Cakupan:
+    - 7 kecamatan
+    - 1 agregat Kota Dumai
+
+    Data ini tidak digabungkan ke dataset K-Means kelurahan.
+
+    Catatan:
+    Jumlah bayi terimunisasi bukan persentase IDL.
+    Persentase membutuhkan data jumlah sasaran bayi.
+    """
+
+    sql = """
+        SELECT
+            w.kode_wilayah,
+            w.nama_wilayah,
+            w.tingkat_wilayah,
+
+            i.imunisasi_laki_laki,
+            i.imunisasi_perempuan,
+            i.total_bayi_terimunisasi
+
+        FROM imunisasi i
+
+        INNER JOIN wilayah w
+            ON w.kode_wilayah = i.kode_wilayah
+
+        WHERE w.tingkat_wilayah IN ('KECAMATAN', 'KOTA')
+
+        ORDER BY
+            CASE
+                WHEN w.tingkat_wilayah = 'KECAMATAN' THEN 1
+                WHEN w.tingkat_wilayah = 'KOTA' THEN 2
+                ELSE 3
+            END,
+            w.kode_wilayah
+    """
+
+    return execute_query(sql)
+
+
+# ============================================================
+# VALIDASI DATA KELURAHAN
+# ============================================================
+
+def get_data_kesiapan():
+    """
+    Memeriksa kelengkapan dan validitas dataset kelurahan
+    sebelum digunakan oleh model K-Means.
+    """
+
+    df = get_data_kelurahan()
+
+    if df.empty:
+        return {
+            "siap": False,
+            "jumlah_kelurahan": 0,
+            "jumlah_kecamatan": 0,
+            "kolom_tidak_tersedia": KOLOM_WAJIB_KELURAHAN,
+            "kolom_kosong": [],
+            "nilai_tidak_valid": [],
+            "kode_wilayah_duplikat": [],
+            "pesan": "Data kelurahan belum tersedia.",
+        }
+
+    # --------------------------------------------------------
+    # 1. Pemeriksaan kolom
+    # --------------------------------------------------------
+
+    missing_columns = [
+        col
+        for col in KOLOM_WAJIB_KELURAHAN
+        if col not in df.columns
+    ]
+
+    if missing_columns:
+        return {
+            "siap": False,
+            "jumlah_kelurahan": int(len(df)),
+            "jumlah_kecamatan": 0,
+            "kolom_tidak_tersedia": missing_columns,
+            "kolom_kosong": [],
+            "nilai_tidak_valid": [],
+            "kode_wilayah_duplikat": [],
+            "pesan": "Terdapat kolom wajib yang belum tersedia.",
+        }
+
+    # --------------------------------------------------------
+    # 2. Pemeriksaan nilai kosong
+    # --------------------------------------------------------
+
+    empty_columns = [
+        col
+        for col in KOLOM_WAJIB_KELURAHAN
+        if df[col].isna().any()
+    ]
+
+    # --------------------------------------------------------
+    # 3. Pemeriksaan kode wilayah
+    # --------------------------------------------------------
+
+    df["kode_wilayah"] = df["kode_wilayah"].astype(str)
+
+    duplicate_codes = (
+        df.loc[
+            df["kode_wilayah"].duplicated(keep=False),
+            "kode_wilayah"
+        ]
+        .drop_duplicates()
+        .tolist()
+    )
+
+    invalid_codes = df[
+        ~df["kode_wilayah"].str.fullmatch(r"\d{10}")
+    ]["kode_wilayah"].tolist()
+
+    # --------------------------------------------------------
+    # 4. Pemeriksaan jumlah kecamatan
+    # --------------------------------------------------------
+
+    jumlah_kecamatan = int(
+        df["kecamatan_induk"].nunique()
+    )
+
+    # --------------------------------------------------------
+    # 5. Pemeriksaan nilai numerik
+    # --------------------------------------------------------
+
+    invalid_values = []
+
+    for col in KOLOM_NUMERIK_KELURAHAN:
+        df[col] = pd.to_numeric(
+            df[col],
+            errors="coerce"
+        )
+
+        invalid_mask = (
+            df[col].isna()
+            | ~df[col].map(
+                lambda value: (
+                    pd.notna(value)
+                    and value >= 0
+                    and value != float("inf")
+                    and value != float("-inf")
+                )
+            )
+        )
+
+        if invalid_mask.any():
+            invalid_values.append(col)
+
+    # Jumlah penduduk harus lebih besar dari nol.
+    if (
+        "penduduk_jumlah_penduduk" in df.columns
+        and (
+            df["penduduk_jumlah_penduduk"].dropna() <= 0
+        ).any()
+    ):
+        if "penduduk_jumlah_penduduk" not in invalid_values:
+            invalid_values.append("penduduk_jumlah_penduduk")
+
+    # --------------------------------------------------------
+    # 6. Pemeriksaan jumlah data
+    # --------------------------------------------------------
+
+    jumlah_kelurahan = int(len(df))
+
+    jumlah_kelurahan_valid = (
+        jumlah_kelurahan == JUMLAH_KELURAHAN
+    )
+
+    jumlah_kecamatan_valid = (
+        jumlah_kecamatan == JUMLAH_KECAMATAN
+    )
+
+    # --------------------------------------------------------
+    # 7. Status kesiapan
+    # --------------------------------------------------------
+
+    siap = all([
+        jumlah_kelurahan_valid,
+        jumlah_kecamatan_valid,
+        not empty_columns,
+        not invalid_values,
+        not duplicate_codes,
+        not invalid_codes,
+    ])
+
+    return {
+        "siap": siap,
+
+        "jumlah_kelurahan": jumlah_kelurahan,
+        "jumlah_kecamatan": jumlah_kecamatan,
+
+        "target_kelurahan": JUMLAH_KELURAHAN,
+        "target_kecamatan": JUMLAH_KECAMATAN,
+
+        "kolom_tidak_tersedia": [],
+        "kolom_kosong": empty_columns,
+
+        "nilai_tidak_valid": invalid_values,
+        "kode_wilayah_duplikat": duplicate_codes,
+        "kode_wilayah_tidak_valid": invalid_codes,
+
+        "pesan": (
+            "Data memenuhi pemeriksaan awal model K-Means."
+            if siap
+            else "Data belum memenuhi seluruh persyaratan model."
+        ),
+    }
+
+
+# ============================================================
+# VALIDASI DATA IMUNISASI
+# ============================================================
+
+def get_data_kesiapan_imunisasi():
+    """
+    Memeriksa kesiapan data imunisasi.
+
+    Target:
+    - 7 kecamatan
+    - 1 agregat kota
+
+    Tidak menghitung persentase IDL karena data sasaran bayi
+    belum tersedia.
+    """
+
+    df = get_data_imunisasi()
+
+    required_columns = [
+        "kode_wilayah",
+        "nama_wilayah",
+        "tingkat_wilayah",
+        "imunisasi_laki_laki",
+        "imunisasi_perempuan",
+        "total_bayi_terimunisasi",
+    ]
+
+    if df.empty:
+        return {
+            "siap": False,
+            "jumlah_kecamatan": 0,
+            "jumlah_kota": 0,
+            "pesan": "Data imunisasi belum tersedia.",
+        }
+
+    missing_columns = [
+        col for col in required_columns
+        if col not in df.columns
+    ]
+
+    if missing_columns:
+        return {
+            "siap": False,
+            "jumlah_kecamatan": 0,
+            "jumlah_kota": 0,
+            "kolom_tidak_tersedia": missing_columns,
+            "pesan": "Kolom data imunisasi belum lengkap.",
+        }
+
+    numeric_columns = [
+        "imunisasi_laki_laki",
+        "imunisasi_perempuan",
+        "total_bayi_terimunisasi",
+    ]
+
+    for col in numeric_columns:
+        df[col] = pd.to_numeric(
+            df[col],
+            errors="coerce"
+        )
+
+    jumlah_kecamatan = int(
+        (df["tingkat_wilayah"] == "KECAMATAN").sum()
+    )
+
+    jumlah_kota = int(
+        (df["tingkat_wilayah"] == "KOTA").sum()
+    )
+
+    nilai_kosong = bool(
+        df[required_columns].isna().any().any()
+    )
+
+    kode_duplikat = bool(
+        df["kode_wilayah"].astype(str).duplicated().any()
+    )
+
+    nilai_negatif = bool(
+        (df[numeric_columns] < 0).any().any()
+    )
+
+    siap = all([
+        jumlah_kecamatan == JUMLAH_KECAMATAN,
+        jumlah_kota == 1,
+        len(df) == JUMLAH_KECAMATAN + 1,
+        not nilai_kosong,
+        not kode_duplikat,
+        not nilai_negatif,
+    ])
+
+    return {
+        "siap": siap,
+        "jumlah_kecamatan": jumlah_kecamatan,
+        "jumlah_kota": jumlah_kota,
+        "jumlah_baris": int(len(df)),
+        "persentase_idl_tersedia": False,
+        "pesan": (
+            "Data imunisasi tersedia untuk 7 kecamatan dan Kota Dumai. "
+            "Persentase IDL belum dapat dihitung karena data sasaran bayi "
+            "belum tersedia."
+            if siap
+            else "Data imunisasi belum memenuhi pemeriksaan awal."
+        ),
+    }

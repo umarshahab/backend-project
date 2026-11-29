@@ -1,12 +1,31 @@
+
 import apiClient from './client'
 
+const getAnalysisPath = (endpoint) => {
+  const baseURL = String(
+    apiClient.defaults.baseURL || '/api'
+  ).replace(/\/+$/, '')
+
+  // Jika baseURL sudah berakhiran /api, jangan menambahkan /api lagi.
+  const prefix = /\/api$/i.test(baseURL) ? '' : '/api'
+
+  return `${prefix}/analysis/${endpoint}/`
+}
+
 export const analysisApi = {
-  getOptions: async () => {
-    const res = await apiClient.get('/analysis/options')
-    return res.data
+  getOverview: async () => {
+    const response = await apiClient.get(
+      getAnalysisPath('overview')
+    )
+
+    return response.data
   },
-  runAnalysis: async (payload) => {
-    const res = await apiClient.post('/analysis/run', payload)
-    return res.data
+
+  getReadiness: async () => {
+    const response = await apiClient.get(
+      getAnalysisPath('readiness')
+    )
+
+    return response.data
   },
 }

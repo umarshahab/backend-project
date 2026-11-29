@@ -26,6 +26,7 @@ import { AreaTrendChart } from '@/components/charts/AreaTrendChart'
 import { MapChoropleth } from '@/components/map/MapChoropleth'
 import { MapLegend } from '@/components/map/MapLegend'
 import { cn } from '@/utils/cn'
+import { MLSummaryCard } from './MLSummaryCard'
 
 const kpiIcons = {
   users: Users,
@@ -190,6 +191,16 @@ export function DashboardPage() {
               )
             })}
       </div>
+
+      {/* 3.0. Ringkasan Machine Learning */}
+        <div
+          className={cn(
+            'transition-all duration-300',
+            hasEntered ? 'animate-section-slide stagger-4' : 'opacity-0'
+          )}
+        >
+          <MLSummaryCard />
+        </div>
 
       {/* 3. Baris Grafik Tren & Korelasi */}
       <div

@@ -1,5 +1,7 @@
+
 import React, { useRef } from 'react'
 import { Download, BarChart2 } from 'lucide-react'
+
 import { Card, CardContent } from '@/components/ui/Card'
 import { Button } from '@/components/ui/Button'
 import { Badge } from '@/components/ui/Badge'
@@ -8,37 +10,40 @@ import { useUIStore } from '@/store/useUIStore'
 
 export function AnalysisVisualizer({
   chartData,
-  method = 'Korelasi Pearson',
-  variableX: _variableX = 'Tingkat Partisipasi Angkatan Kerja',
-  variableY = 'Persentase Kemiskinan',
-  category = 'Kemiskinan',
+  method = 'K-Means D-Residual K2',
 }) {
   const chartRef = useRef(null)
   const { addToast } = useUIStore()
 
-  const labels = chartData?.labels || [
-    'Dumai Barat',
-    'Dumai Timur',
-    'Dumai Kota',
-    'Dumai Selatan',
-    'Bukit Kapur',
-    'Sungai Sembilan',
-    'Medang Kampai',
-  ]
-  const values = chartData?.values || [7120, 5480, 4110, 3250, 3920, 3670, 2880]
+  const labels = chartData?.labels || []
+  const values = chartData?.values || []
+
+  const total = values.reduce(
+    (sum, value) => sum + Number(value || 0),
+    0
+  )
+
+  const dominantIndex = values.length
+    ? values.indexOf(Math.max(...values))
+    : -1
+
+  const dominantCluster =
+    dominantIndex >= 0 ? labels[dominantIndex] : '-'
 
   const handleExportPNG = () => {
     try {
       const chartInstance = chartRef.current
+
       if (!chartInstance) {
         throw new Error('Canvas grafik tidak ditemukan')
       }
 
-      // Convert Chart.js canvas to base64 PNG
       const imageUri = chartInstance.toBase64Image()
       const link = document.createElement('a')
+
       link.href = imageUri
-      link.download = `Grafik_Analisis_${category.replace(/\s+/g, '_')}_Dumai.png`
+      link.download = 'Grafik_Cluster_SITUAH.png'
+
       document.body.appendChild(link)
       link.click()
       link.remove()
@@ -46,71 +51,85 @@ export function AnalysisVisualizer({
       addToast({
         type: 'success',
         title: 'Ekspor Grafik Berhasil',
-        message: 'Gambar grafik analisis berhasil disimpan dalam format PNG resolusi tinggi.',
+        message: 'Grafik distribusi cluster berhasil disimpan.',
       })
     } catch {
       addToast({
         type: 'error',
         title: 'Gagal Mengekspor',
-        message: 'Tidak dapat mengunduh gambar grafik. Pastikan grafik telah termuat sempurna.',
+        message: 'Grafik belum tersedia untuk diekspor.',
       })
     }
   }
 
   return (
     <Card className="flex flex-col h-full border border-surface-border shadow-soft bg-white">
-      <CardContent className="p-5 flex-1 flex flex-col justify-between">
-        <div>
-          {/* Header Bar matching standard card headers */}
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 mb-4 border-b border-gray-100">
-            <div className="flex items-center gap-2">
-              <div className="w-8 h-8 rounded-lg bg-blue-50 text-primary flex items-center justify-center shrink-0">
-                <BarChart2 className="w-4 h-4" />
-              </div>
-              <div>
-                <h3 className="text-sm font-bold text-gray-900 tracking-tight">
-                  Visualisasi Distribusi Spasial Antar Kecamatan
-                </h3>
-                <p className="text-xs text-gray-500 mt-0.5">
-                  Model: <span className="font-semibold text-gray-700">{method}</span> • Indikator: <span className="font-medium text-gray-700">{variableY}</span>
-                </p>
-              </div>
+      <CardContent className="p-5 flex-1 flex flex-col">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 mb-4 border-b border-gray-100">
+          <div className="flex items-center gap-2">
+            <div className="w-8 h-8 rounded-lg bg-blue-50 text-primary flex items-center justify-center shrink-0">
+              <BarChart2 className="w-4 h-4" />
             </div>
 
-            <div className="flex items-center gap-2 shrink-0 self-end sm:self-center">
-              <Badge variant="neutral">7 Kecamatan</Badge>
-              <Button
-                variant="secondary"
-                size="sm"
-                leftIcon={Download}
-                onClick={handleExportPNG}
-                className="text-xs"
-              >
-                Ekspor PNG
-              </Button>
+            <div>
+              <h3 className="text-sm font-bold text-gray-900">
+                Distribusi Hasil Clustering
+              </h3>
+
+              <p className="text-xs text-gray-500 mt-0.5">
+                Model: <span className="font-semibold text-gray-700">{method}</span>
+              </p>
             </div>
           </div>
 
-          {/* Chart Container - height 260px cleanly fitting the space */}
-          <div className="w-full my-1">
-            <BarHorizontalChart
-              ref={chartRef}
-              labels={labels}
-              values={values}
-              height={260}
-              label={`Observasi (${variableY})`}
-            />
+          <div className="flex items-center gap-2 self-end sm:self-center">
+            <Badge variant="neutral">
+              {total} Kelurahan
+            </Badge>
+
+            <Button
+              variant="secondary"
+              size="sm"
+              leftIcon={Download}
+              onClick={handleExportPNG}
+              disabled={!values.length}
+              className="text-xs"
+            >
+              Ekspor PNG
+            </Button>
           </div>
         </div>
 
-        {/* Footer Statistics Bar matching CategoryCard */}
-        <div className="pt-4 mt-4 border-t border-gray-100 flex items-center justify-between text-xs text-gray-500">
-          <div className="flex items-center gap-1.5 font-medium text-gray-700">
-            <span className="w-2.5 h-2.5 rounded-full bg-primary inline-block shrink-0"></span>
-            <span>Konsentrasi tertinggi di <strong className="font-bold text-gray-900">Dumai Barat ({values[0]?.toLocaleString('id-ID')} Jiwa)</strong></span>
+        {labels.length > 0 ? (
+          <>
+            <div className="w-full my-1">
+              <BarHorizontalChart
+                ref={chartRef}
+                labels={labels}
+                values={values}
+                height={260}
+                label="Jumlah Kelurahan"
+              />
+            </div>
+
+            <div className="pt-4 mt-auto border-t border-gray-100 flex flex-wrap items-center justify-between gap-2 text-xs text-gray-500">
+              <span>
+                Cluster dengan jumlah anggota terbanyak:
+                <strong className="text-gray-900 ml-1">
+                  {dominantCluster}
+                </strong>
+              </span>
+
+              <span>
+                Total observasi: {total} kelurahan
+              </span>
+            </div>
+          </>
+        ) : (
+          <div className="min-h-[260px] flex items-center justify-center text-xs text-gray-400">
+            Data distribusi cluster belum tersedia.
           </div>
-          <span className="text-gray-400">Sumber: Repositori Sektoral Dumai</span>
-        </div>
+        )}
       </CardContent>
     </Card>
   )

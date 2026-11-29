@@ -1,6 +1,6 @@
 import React, { useState, useRef, useEffect } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
-import { Search, Bell, LogOut, ShieldCheck, ChevronDown, Check, Menu } from 'lucide-react'
+import { Search, Bell, LogOut, ChevronDown, Menu } from 'lucide-react'
 import { useAuthStore } from '@/store/useAuthStore'
 import { useUIStore } from '@/store/useUIStore'
 import { DumaiLogo } from './DumaiBrand'
@@ -8,7 +8,7 @@ import { Badge } from '@/components/ui/Badge'
 import { cn } from '@/utils/cn'
 
 export function Topbar() {
-  const { user, logout, switchMockRole } = useAuthStore()
+  const { user, logout } = useAuthStore()
   const { sidebarOpen, toggleSidebar, globalSearchQuery, setGlobalSearchQuery } = useUIStore()
   const [dropdownOpen, setDropdownOpen] = useState(false)
   const [notifOpen, setNotifOpen] = useState(false)
@@ -157,28 +157,6 @@ export function Topbar() {
                     {user?.role?.toUpperCase()}
                   </Badge>
                   <span className="text-[10px] text-gray-400">{user?.instansi || 'Kota Dumai'}</span>
-                </div>
-              </div>
-
-              {/* Mock Role Switcher (Convenient for Pair-Review) */}
-              <div className="px-3 py-2 border-b border-gray-100 bg-slate-50/70">
-                <p className="text-[10px] font-semibold text-gray-500 uppercase tracking-wider mb-1.5 px-1 flex items-center gap-1">
-                  <ShieldCheck className="w-3 h-3 text-primary" /> Ganti Role (Testing)
-                </p>
-                <div className="space-y-1">
-                  {['admin', 'operator', 'viewer'].map((role) => (
-                    <button
-                      key={role}
-                      onClick={() => {
-                        switchMockRole(role)
-                        setDropdownOpen(false)
-                      }}
-                      className="w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg text-xs hover:bg-white text-gray-700 transition-colors"
-                    >
-                      <span className="capitalize">{roleLabels[role]}</span>
-                      {user?.role === role && <Check className="w-3.5 h-3.5 text-primary" />}
-                    </button>
-                  ))}
                 </div>
               </div>
 

@@ -1,50 +1,51 @@
+
 import React from 'react'
-import { Users, AlertTriangle, Activity, MapPin } from 'lucide-react'
+import { Database, MapPin, Columns3, FolderOpen } from 'lucide-react'
 import { Card, CardContent } from '@/components/ui/Card'
 
 export function DataTableKPIs({
-  totalPenduduk = 328479,
-  totalMiskin = 34180,
-  avgPersentase = 10.4,
-  totalKecamatan = 7,
-  year = 2025,
+  totalRecords = 0,
+  totalRegions = 0,
+  columnCount = 0,
+  datasetLabel = '-',
 }) {
   const kpis = [
     {
-      id: 'total-penduduk',
-      title: 'Total Penduduk Dumai',
-      value: totalPenduduk.toLocaleString('id-ID'),
-      unit: 'Jiwa',
-      subtitle: `Basis sensus kependudukan tahun ${year}`,
-      icon: Users,
+      id: 'total-records',
+      title: 'Total Data',
+      value: totalRecords.toLocaleString('id-ID'),
+      unit: 'Record',
+      subtitle: 'Jumlah data pada dataset terpilih',
+      icon: Database,
       iconBg: 'bg-blue-50 text-primary',
     },
     {
-      id: 'total-miskin',
-      title: 'Total Penduduk Miskin',
-      value: totalMiskin.toLocaleString('id-ID'),
-      unit: 'Jiwa',
-      subtitle: 'Terdata dalam registrasi sosial terpadu',
-      icon: AlertTriangle,
-      iconBg: 'bg-amber-50 text-amber-600',
-    },
-    {
-      id: 'avg-persentase',
-      title: 'Rata-rata Kemiskinan',
-      value: `${avgPersentase.toString().replace('.', ',')}%`,
-      unit: '',
-      subtitle: `Rerata tertimbang ${totalKecamatan} kecamatan`,
-      icon: Activity,
-      iconBg: 'bg-rose-50 text-rose-600',
-    },
-    {
-      id: 'total-kecamatan',
-      title: 'Kecamatan Terdata',
-      value: totalKecamatan,
+      id: 'total-regions',
+      title: 'Wilayah Terdata',
+      value: totalRegions.toLocaleString('id-ID'),
       unit: 'Wilayah',
-      subtitle: 'Cakupan integrasi data spasial 100%',
+      subtitle: 'Wilayah yang memiliki data',
       icon: MapPin,
       iconBg: 'bg-emerald-50 text-emerald-600',
+    },
+    {
+      id: 'total-columns',
+      title: 'Kolom Data',
+      value: columnCount.toLocaleString('id-ID'),
+      unit: 'Kolom',
+      subtitle: 'Jumlah atribut pada tabel',
+      icon: Columns3,
+      iconBg: 'bg-violet-50 text-violet-600',
+    },
+    {
+      id: 'selected-dataset',
+      title: 'Dataset Aktif',
+      value: datasetLabel,
+      unit: '',
+      subtitle: 'Dataset yang sedang ditampilkan',
+      icon: FolderOpen,
+      iconBg: 'bg-amber-50 text-amber-600',
+      isLabel: true,
     },
   ]
 
@@ -52,6 +53,7 @@ export function DataTableKPIs({
     <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
       {kpis.map((kpi) => {
         const Icon = kpi.icon
+
         return (
           <Card
             key={kpi.id}
@@ -63,18 +65,29 @@ export function DataTableKPIs({
                   <span className="text-xs font-medium text-gray-500 leading-snug">
                     {kpi.title}
                   </span>
+
                   <div
                     className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 shadow-2xs ${kpi.iconBg}`}
                   >
                     <Icon className="w-4 h-4" />
                   </div>
                 </div>
-                <div className="flex items-baseline gap-1.5 mt-2 mb-0.5">
-                  <span className="text-2xl font-bold font-mono tracking-tight text-gray-900">
+
+                <div className="flex items-baseline gap-1.5 mt-2 mb-0.5 min-w-0">
+                  <span
+                    className={`font-bold font-mono tracking-tight text-gray-900 ${
+                      kpi.isLabel
+                        ? 'text-base break-words'
+                        : 'text-2xl'
+                    }`}
+                  >
                     {kpi.value}
                   </span>
+
                   {kpi.unit && (
-                    <span className="text-xs font-medium text-gray-500">{kpi.unit}</span>
+                    <span className="text-xs font-medium text-gray-500">
+                      {kpi.unit}
+                    </span>
                   )}
                 </div>
               </div>

@@ -15,7 +15,7 @@ from django.views.decorators.csrf import (
     ensure_csrf_cookie,
 )
 from django.views.decorators.http import require_GET, require_POST
-
+from .models import UserProfile
 
 User = get_user_model()
 
@@ -28,20 +28,48 @@ def get_json_body(request):
 
 
 def user_payload(user):
-    name = user.get_full_name().strip()
+    name = user.first_name.strip() or user.username
 
-    if not name:
-        name = user.first_name or user.username
+    user_groups = list(user.groups.values_list("name", flat=True))
 
-    role = "admin" if user.is_staff or user.is_superuser else "user"
+    role_mapping = {
+        "Admin": "admin",
+        "Operator": "operator",
+        "Viewer": "viewer",
+    }
+
+    role = next(
+        (
+            role_mapping[group]
+            for group in user_groups
+            if group in role_mapping
+        ),
+        None,
+    )
+
+    profile = getattr(user, "profile", None)
+
+    if profile:
+        instansi = profile.instansi
+        jabatan = profile.jabatan
+    else:
+        _, separator, legacy_instansi = user.last_name.partition("|")
+        instansi = (
+            legacy_instansi.strip()
+            if separator
+            else "Diskominfo Kota Dumai"
+        )
+        jabatan = ""
 
     return {
         "id": user.id,
+        "username": user.username,
         "email": user.email,
         "name": name,
         "role": role,
-        "instansi": getattr(user, "instansi", None)
-        or "Diskominfo Kota Dumai",
+        "instansi": instansi,
+        "jabatan": jabatan,
+        "is_active": user.is_active,
         "avatar": (
             "https://api.dicebear.com/7.x/avataaars/svg"
             f"?seed={user.username}"

@@ -37,7 +37,6 @@ class BantuanSosial(UnmanagedModel):
     jumlah_pbi_jk = models.IntegerField(null=True, blank=True)
     jumlah_bansos_pkh = models.IntegerField(null=True, blank=True)
     jumlah_bansos_sembako = models.IntegerField(null=True, blank=True)
-    tahun = models.IntegerField(null=True, blank=True)
 
     class Meta:
         managed = False
@@ -54,7 +53,6 @@ class Disabilitas(UnmanagedModel):
     disabilitas_sensorik_rungu = models.IntegerField(null=True, blank=True)
     disabilitas_sensorik_wicara = models.IntegerField(null=True, blank=True)
     grand_total = models.IntegerField(null=True, blank=True)
-    tahun = models.IntegerField(null=True, blank=True)
 
     class Meta:
         managed = False
@@ -69,7 +67,6 @@ class FasilitasKesehatan(UnmanagedModel):
     puskesmas_non_rawat_inap = models.IntegerField(null=True, blank=True)
     klinik_pratama = models.IntegerField(null=True, blank=True)
     posyandu = models.IntegerField(null=True, blank=True)
-    tahun = models.IntegerField(null=True, blank=True)
 
     class Meta:
         managed = False
@@ -81,7 +78,6 @@ class Imunisasi(UnmanagedModel):
     imunisasi_laki_laki = models.IntegerField(null=True, blank=True)
     imunisasi_perempuan = models.IntegerField(null=True, blank=True)
     total_bayi_terimunisasi = models.IntegerField(null=True, blank=True)
-    tahun = models.IntegerField(null=True, blank=True)
 
     class Meta:
         managed = False
@@ -95,7 +91,6 @@ class Penyakit(UnmanagedModel):
     kasus_diabetes = models.IntegerField(null=True, blank=True)
     kasus_hipertensi = models.IntegerField(null=True, blank=True)
     total_kasus_penyakit = models.IntegerField(null=True, blank=True)
-    tahun = models.IntegerField(null=True, blank=True)
 
     class Meta:
         managed = False
@@ -107,7 +102,6 @@ class PendudukJenisKelamin(UnmanagedModel):
     laki_laki = models.BigIntegerField(null=True, blank=True)
     perempuan = models.BigIntegerField(null=True, blank=True)
     jumlah = models.BigIntegerField(null=True, blank=True)
-    tahun = models.IntegerField(null=True, blank=True)
 
     class Meta:
         managed = False
@@ -136,7 +130,6 @@ class PertumbuhanPenduduk(UnmanagedModel):
         managed = False
         db_table = "pertumbuhan_penduduk"
 
-
 class PesertaDidik(UnmanagedModel):
     npsn = models.CharField(max_length=255, null=True, blank=True)
     nama_satuan_pendidikan = models.CharField(max_length=255)
@@ -145,15 +138,10 @@ class PesertaDidik(UnmanagedModel):
     kode_wilayah = models.CharField(max_length=255, null=True, blank=True)
     jenjang_pendidikan = models.CharField(max_length=255)
     peserta_didik = models.IntegerField(null=True, blank=True)
-    guru = models.IntegerField(null=True, blank=True)
-    tendik = models.IntegerField(null=True, blank=True)
-    jumlah_rombel = models.IntegerField(null=True, blank=True)
-    jumlah_ruang_kelas = models.IntegerField(null=True, blank=True)
-    tahun = models.IntegerField()
 
     class Meta:
         managed = False
-        db_table = "peserta_didik"
+        db_table = "sekolah"
 
 
 class KerusakanSaranaPendidikan(UnmanagedModel):
@@ -163,26 +151,31 @@ class KerusakanSaranaPendidikan(UnmanagedModel):
     status_sekolah = models.CharField(max_length=255, null=True, blank=True)
     kode_wilayah = models.CharField(max_length=255, null=True, blank=True)
     tahun = models.IntegerField()
+
     ruang_kelas_baik = models.IntegerField(null=True, blank=True)
     ruang_kelas_rusak_ringan = models.IntegerField(null=True, blank=True)
     ruang_kelas_rusak_sedang = models.IntegerField(null=True, blank=True)
     ruang_kelas_rusak_berat = models.IntegerField(null=True, blank=True)
     ruang_kelas_rusak_total = models.IntegerField(null=True, blank=True)
+
     ruang_perpus_baik = models.IntegerField(null=True, blank=True)
     ruang_perpus_rusak_ringan = models.IntegerField(null=True, blank=True)
     ruang_perpus_rusak_sedang = models.IntegerField(null=True, blank=True)
     ruang_perpus_rusak_berat = models.IntegerField(null=True, blank=True)
     ruang_perpus_rusak_total = models.IntegerField(null=True, blank=True)
+
     ruang_guru_baik = models.IntegerField(null=True, blank=True)
     ruang_guru_rusak_ringan = models.IntegerField(null=True, blank=True)
     ruang_guru_rusak_sedang = models.IntegerField(null=True, blank=True)
     ruang_guru_rusak_berat = models.IntegerField(null=True, blank=True)
     ruang_guru_rusak_total = models.IntegerField(null=True, blank=True)
+
     ruang_tu_baik = models.IntegerField(null=True, blank=True)
     ruang_tu_rusak_ringan = models.IntegerField(null=True, blank=True)
     ruang_tu_rusak_sedang = models.IntegerField(null=True, blank=True)
     ruang_tu_rusak_berat = models.IntegerField(null=True, blank=True)
     ruang_tu_rusak_total = models.IntegerField(null=True, blank=True)
+
     data_toilet = models.IntegerField(null=True, blank=True)
 
     class Meta:
@@ -190,4 +183,52 @@ class KerusakanSaranaPendidikan(UnmanagedModel):
         db_table = "kerusakan_sarana_pendidikan"
 
 
-    
+# MODEL KATEGORI DATA
+class Category(models.Model):
+    STATUS_CHOICES = [
+        ("Aktif", "Aktif"),
+        ("Perbaikan", "Perbaikan"),
+        ("Draft", "Draft"),
+    ]
+
+    name = models.CharField(max_length=50)
+    description = models.TextField(blank=True, default="")
+    icon = models.CharField(max_length=50, default="users")
+
+    status = models.CharField(
+        max_length=20,
+        choices=STATUS_CHOICES,
+        default="Aktif",
+    )
+
+    total_files = models.PositiveIntegerField(default=0)
+
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = "data_management_category"
+        ordering = ["-updated_at"]
+
+    def __str__(self):
+        return self.name
+
+    name = models.CharField(max_length=50)
+    description = models.TextField(blank=True, default="")
+    icon = models.CharField(max_length=50, default="users")
+    status = models.CharField(
+        max_length=20,
+        choices=STATUS_CHOICES,
+        default="Aktif",
+    )
+    total_files = models.PositiveIntegerField(default=0)
+
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = "data_management_category"
+        ordering = ["-updated_at"]
+
+    def __str__(self):
+        return self.name

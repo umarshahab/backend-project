@@ -15,7 +15,65 @@ from rest_framework.views import APIView
 from .models import Wilayah
 from .serializers import WilayahSerializer
 
+from rest_framework import generics
+from rest_framework.authentication import SessionAuthentication
+from rest_framework.permissions import BasePermission
+from rest_framework.pagination import PageNumberPagination
+
+from .models import Category
+from .serializers import CategorySerializer
+
 logger = logging.getLogger(__name__)
+
+
+class CategoryPermission(BasePermission):
+    """
+    Admin dan superuser: CRUD kategori.
+    Operator dan Viewer: hanya membaca kategori.
+    """
+
+    def has_permission(self, request, view):
+        user = request.user
+
+        if not user or not user.is_authenticated:
+            return False
+
+        # Superuser memiliki hak akses penuh.
+        if user.is_superuser:
+            return True
+
+        # Periksa grup pengguna.
+        groups = user.groups.values_list("name", flat=True)
+
+        if request.method in ("GET", "HEAD", "OPTIONS"):
+            return any(
+                group in ("Admin", "Operator", "Viewer")
+                for group in groups
+            )
+
+        return "Admin" in groups
+
+
+
+class CategoryPagination(PageNumberPagination):
+    page_size = 100
+
+
+class CategoryListCreateAPIView(generics.ListCreateAPIView):
+    queryset = Category.objects.all()
+    serializer_class = CategorySerializer
+
+    authentication_classes = [SessionAuthentication]
+    permission_classes = [CategoryPermission]
+    pagination_class = CategoryPagination
+
+
+class CategoryDetailAPIView(generics.RetrieveUpdateDestroyAPIView):
+    queryset = Category.objects.all()
+    serializer_class = CategorySerializer
+
+    authentication_classes = [SessionAuthentication]
+    permission_classes = [CategoryPermission]
 
 
 class WilayahListAPIView(generics.ListAPIView):

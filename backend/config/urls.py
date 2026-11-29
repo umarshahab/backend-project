@@ -27,6 +27,8 @@ urlpatterns = [
     path("admin/", admin.site.urls),
 
     path("api/auth/", include("authentication.urls")),
+    path("api/users/", include("authentication.user_urls")),
+
     path("api/prediction/", include("prediction.urls")),
     path("api/dashboard/", include("dashboard.urls")),
     path("api/", include("data_management.urls")),

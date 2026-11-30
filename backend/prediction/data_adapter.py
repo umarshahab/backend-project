@@ -128,6 +128,108 @@ def get_data_kecamatan():
 
 
 # ============================================================
+# DATA KERUSAKAN SARANA PENDIDIKAN SD
+# ============================================================
+
+def get_data_pendidikan_sd():
+    """
+    Mengambil agregat kerusakan ruang kelas SD tahun 2025
+    berdasarkan 7 kecamatan di Kota Dumai.
+
+    Sumber:
+    - kerusakan_sarana_pendidikan
+    - sekolah
+    - wilayah
+
+    Hanya sekolah SD yang memiliki data kerusakan yang dihitung.
+    Sekolah tanpa data tidak dianggap memiliki ruang kelas baik.
+    """
+
+    sql = """
+        WITH agregat_pendidikan AS (
+            SELECT
+                LEFT(s.kode_wilayah, 6) AS kode_kecamatan,
+
+                COUNT(DISTINCT k.npsn) AS jumlah_sekolah,
+
+                SUM(COALESCE(k.ruang_kelas_baik, 0))
+                    AS ruang_kelas_baik,
+
+                SUM(COALESCE(k.ruang_kelas_rusak_ringan, 0))
+                    AS rusak_ringan,
+
+                SUM(COALESCE(k.ruang_kelas_rusak_sedang, 0))
+                    AS rusak_sedang,
+
+                SUM(COALESCE(k.ruang_kelas_rusak_berat, 0))
+                    AS rusak_berat
+
+            FROM public.kerusakan_sarana_pendidikan k
+
+            INNER JOIN public.sekolah s
+                ON TRIM(s.npsn) = TRIM(k.npsn)
+
+            WHERE
+                k.tahun = 2025
+                AND UPPER(TRIM(s.jenjang_pendidikan)) = 'SD'
+
+            GROUP BY LEFT(s.kode_wilayah, 6)
+        )
+
+        SELECT
+            w.kode_wilayah,
+            w.nama_wilayah AS nama_kecamatan,
+
+            COALESCE(a.jumlah_sekolah, 0) AS jumlah_sekolah,
+
+            COALESCE(a.ruang_kelas_baik, 0) AS ruang_kelas_baik,
+            COALESCE(a.rusak_ringan, 0) AS rusak_ringan,
+            COALESCE(a.rusak_sedang, 0) AS rusak_sedang,
+            COALESCE(a.rusak_berat, 0) AS rusak_berat,
+
+            COALESCE(a.rusak_ringan, 0)
+                + COALESCE(a.rusak_sedang, 0)
+                + COALESCE(a.rusak_berat, 0)
+                AS total_ruang_rusak,
+
+            COALESCE(a.ruang_kelas_baik, 0)
+                + COALESCE(a.rusak_ringan, 0)
+                + COALESCE(a.rusak_sedang, 0)
+                + COALESCE(a.rusak_berat, 0)
+                AS total_ruang_kelas,
+
+            ROUND(
+                100.0 * (
+                    COALESCE(a.rusak_ringan, 0)
+                    + COALESCE(a.rusak_sedang, 0)
+                    + COALESCE(a.rusak_berat, 0)
+                )
+                /
+                NULLIF(
+                    COALESCE(a.ruang_kelas_baik, 0)
+                    + COALESCE(a.rusak_ringan, 0)
+                    + COALESCE(a.rusak_sedang, 0)
+                    + COALESCE(a.rusak_berat, 0),
+                    0
+                ),
+                2
+            ) AS pendidikan_sd_persen_ruang_rusak
+
+        FROM public.wilayah w
+
+        LEFT JOIN agregat_pendidikan a
+            ON a.kode_kecamatan = w.kode_wilayah
+
+        WHERE w.tingkat_wilayah = 'KECAMATAN'
+
+        ORDER BY w.kode_wilayah
+    """
+
+    return execute_query(sql)
+
+
+
+# ============================================================
 # DATA IMUNISASI
 # ============================================================
 
@@ -173,6 +275,65 @@ def get_data_imunisasi():
     """
 
     return execute_query(sql)
+
+
+# ============================================================
+# DATA FASILITAS KESEHATAN
+# ============================================================
+
+def get_data_fasilitas_kesehatan():
+    """
+    Mengambil data fasilitas kesehatan berdasarkan wilayah.
+
+    Cakupan:
+    - 7 kecamatan
+    - 1 agregat Kota Dumai
+
+    Sumber:
+    - fasilitas_kesehatan
+    - wilayah
+
+    Data digunakan untuk pemetaan persebaran fasilitas.
+    Tidak digunakan untuk menghitung kecukupan fasilitas
+    karena dataset tidak menyediakan denominator penduduk.
+    """
+
+    sql = """
+        SELECT
+            w.kode_wilayah,
+            w.nama_wilayah,
+            w.tingkat_wilayah,
+
+            f.rumah_sakit_umum,
+            f.rumah_sakit_khusus,
+            f.puskesmas_rawat_inap,
+            f.puskesmas_non_rawat_inap,
+            f.klinik_pratama,
+            f.posyandu
+
+        FROM public.fasilitas_kesehatan f
+
+        INNER JOIN public.wilayah w
+            ON w.kode_wilayah = f.kode_wilayah
+
+        WHERE w.tingkat_wilayah IN (
+            'KECAMATAN',
+            'KOTA'
+        )
+
+        ORDER BY
+            CASE
+                WHEN w.tingkat_wilayah = 'KECAMATAN'
+                    THEN 1
+                WHEN w.tingkat_wilayah = 'KOTA'
+                    THEN 2
+                ELSE 3
+            END,
+            w.kode_wilayah
+    """
+
+    return execute_query(sql)
+
 
 
 # ============================================================

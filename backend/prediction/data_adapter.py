@@ -131,26 +131,22 @@ def get_data_kecamatan():
 # DATA KERUSAKAN SARANA PENDIDIKAN SD
 # ============================================================
 
+
 def get_data_pendidikan_sd():
     """
     Mengambil agregat kerusakan ruang kelas SD tahun 2025
     berdasarkan 7 kecamatan di Kota Dumai.
 
-    Sumber:
-    - kerusakan_sarana_pendidikan
-    - sekolah
-    - wilayah
-
-    Hanya sekolah SD yang memiliki data kerusakan yang dihitung.
-    Sekolah tanpa data tidak dianggap memiliki ruang kelas baik.
+    Menghasilkan agregat kecamatan sekaligus daftar sekolah
+    beserta rincian kerusakan ruang kelasnya.
     """
 
     sql = """
-        WITH agregat_pendidikan AS (
+        WITH detail_sekolah AS (
             SELECT
                 LEFT(s.kode_wilayah, 6) AS kode_kecamatan,
-
-                COUNT(DISTINCT k.npsn) AS jumlah_sekolah,
+                TRIM(k.npsn) AS npsn,
+                MAX(TRIM(s.nama_satuan_pendidikan)) AS nama_sekolah,
 
                 SUM(COALESCE(k.ruang_kelas_baik, 0))
                     AS ruang_kelas_baik,
@@ -173,7 +169,49 @@ def get_data_pendidikan_sd():
                 k.tahun = 2025
                 AND UPPER(TRIM(s.jenjang_pendidikan)) = 'SD'
 
-            GROUP BY LEFT(s.kode_wilayah, 6)
+            GROUP BY
+                LEFT(s.kode_wilayah, 6),
+                TRIM(k.npsn)
+        ),
+
+        agregat_pendidikan AS (
+            SELECT
+                kode_kecamatan,
+
+                COUNT(*) AS jumlah_sekolah,
+
+                SUM(ruang_kelas_baik) AS ruang_kelas_baik,
+                SUM(rusak_ringan) AS rusak_ringan,
+                SUM(rusak_sedang) AS rusak_sedang,
+                SUM(rusak_berat) AS rusak_berat,
+
+                SUM(
+                    rusak_ringan + rusak_sedang + rusak_berat
+                ) AS total_ruang_rusak,
+
+                SUM(
+                    ruang_kelas_baik
+                    + rusak_ringan
+                    + rusak_sedang
+                    + rusak_berat
+                ) AS total_ruang_kelas,
+
+                JSONB_AGG(
+                    JSONB_BUILD_OBJECT(
+                        'npsn', npsn,
+                        'nama_sekolah', nama_sekolah,
+                        'ruang_kelas_baik', ruang_kelas_baik,
+                        'rusak_ringan', rusak_ringan,
+                        'rusak_sedang', rusak_sedang,
+                        'rusak_berat', rusak_berat,
+                        'total_ruang_rusak',
+                            rusak_ringan + rusak_sedang + rusak_berat
+                    )
+                    ORDER BY nama_sekolah
+                ) AS daftar_sekolah
+
+            FROM detail_sekolah
+            GROUP BY kode_kecamatan
         )
 
         SELECT
@@ -187,31 +225,18 @@ def get_data_pendidikan_sd():
             COALESCE(a.rusak_sedang, 0) AS rusak_sedang,
             COALESCE(a.rusak_berat, 0) AS rusak_berat,
 
-            COALESCE(a.rusak_ringan, 0)
-                + COALESCE(a.rusak_sedang, 0)
-                + COALESCE(a.rusak_berat, 0)
-                AS total_ruang_rusak,
+            COALESCE(a.total_ruang_rusak, 0) AS total_ruang_rusak,
+            COALESCE(a.total_ruang_kelas, 0) AS total_ruang_kelas,
 
-            COALESCE(a.ruang_kelas_baik, 0)
-                + COALESCE(a.rusak_ringan, 0)
-                + COALESCE(a.rusak_sedang, 0)
-                + COALESCE(a.rusak_berat, 0)
-                AS total_ruang_kelas,
+            COALESCE(
+                a.daftar_sekolah,
+                '[]'::jsonb
+            ) AS daftar_sekolah,
 
             ROUND(
-                100.0 * (
-                    COALESCE(a.rusak_ringan, 0)
-                    + COALESCE(a.rusak_sedang, 0)
-                    + COALESCE(a.rusak_berat, 0)
-                )
+                100.0 * COALESCE(a.total_ruang_rusak, 0)
                 /
-                NULLIF(
-                    COALESCE(a.ruang_kelas_baik, 0)
-                    + COALESCE(a.rusak_ringan, 0)
-                    + COALESCE(a.rusak_sedang, 0)
-                    + COALESCE(a.rusak_berat, 0),
-                    0
-                ),
+                NULLIF(COALESCE(a.total_ruang_kelas, 0), 0),
                 2
             ) AS pendidikan_sd_persen_ruang_rusak
 
@@ -226,6 +251,7 @@ def get_data_pendidikan_sd():
     """
 
     return execute_query(sql)
+
 
 
 
@@ -611,3 +637,214 @@ def get_data_kesiapan_imunisasi():
             else "Data imunisasi belum memenuhi pemeriksaan awal."
         ),
     }
+
+
+# ============================================================
+# DATA PENYAKIT
+# ============================================================
+
+def get_data_penyakit():
+    """
+    Mengambil data penyakit tingkat Kota Dumai.
+
+    Data saat ini tersedia pada tingkat kota,
+    bukan per kecamatan atau kelurahan.
+
+    Tidak menghitung prevalensi karena denominator
+    penduduk berisiko dan periode kasus belum tersedia.
+    """
+
+    sql = """
+        SELECT
+            w.kode_wilayah,
+            w.nama_wilayah,
+            w.tingkat_wilayah,
+
+            p.nama_penyakit,
+            p.jumlah_laki_laki,
+            p.jumlah_perempuan,
+            p.total_kasus
+
+        FROM public.penyakit p
+
+        INNER JOIN public.wilayah w
+            ON w.kode_wilayah = p.kode_wilayah
+
+        WHERE w.tingkat_wilayah = 'KOTA'
+
+        ORDER BY
+            p.total_kasus DESC NULLS LAST,
+            p.nama_penyakit
+    """
+
+    return execute_query(sql)
+
+
+# ============================================================
+# DATA PERTUMBUHAN PENDUDUK
+# ============================================================
+
+def get_data_pertumbuhan_penduduk():
+    """
+    Mengambil data pertumbuhan penduduk pada tingkat kelurahan.
+
+    Hanya mengambil 36 kelurahan agar data kota dan kecamatan
+    tidak tercampur dengan data kelurahan.
+
+    Perubahan jumlah penduduk dihitung langsung dari
+    dua periode yang tersedia.
+
+    Kolom laju pertumbuhan dari sumber tetap disertakan
+    untuk keperluan audit, bukan sebagai dasar prioritas
+    sebelum definisinya terkonfirmasi.
+    """
+
+    sql = """
+        SELECT
+            w.kode_wilayah,
+            w.nama_wilayah,
+
+            k.kode_wilayah AS kode_kecamatan,
+            k.nama_wilayah AS nama_kecamatan,
+
+            p.jumlah_202302,
+            p.jumlah_202401,
+
+            p.laki_laki_202302,
+            p.perempuan_202302,
+
+            p.laki_laki_202401,
+            p.perempuan_202401,
+
+            p.laju_pertumbuhan_laki,
+            p.laju_pertumbuhan_perempuan,
+            p.laju_pertumbuhan_total,
+
+            CASE
+                WHEN p.jumlah_202302 > 0
+                    AND p.jumlah_202401 IS NOT NULL
+                THEN ROUND(
+                    (
+                        (
+                            p.jumlah_202401::numeric
+                            - p.jumlah_202302::numeric
+                        )
+                        / p.jumlah_202302::numeric
+                    ) * 100,
+                    4
+                )
+                ELSE NULL
+            END AS perubahan_penduduk_persen
+
+        FROM public.wilayah w
+
+        INNER JOIN public.wilayah k
+            ON k.kode_wilayah = LEFT(w.kode_wilayah, 6)
+            AND k.tingkat_wilayah = 'KECAMATAN'
+
+        INNER JOIN public.pertumbuhan_penduduk p
+            ON p.kode_wilayah = w.kode_wilayah
+
+        WHERE w.tingkat_wilayah = 'KELURAHAN'
+
+        ORDER BY w.kode_wilayah
+    """
+
+    return execute_query(sql)
+
+
+# ============================================================
+# DATA SEKOLAH
+# ============================================================
+
+def get_data_sekolah():
+    """
+    Mengambil data sekolah dan peserta didik.
+
+    Data tidak langsung diagregasi agar analisis
+    dapat dilakukan berdasarkan jenjang, status,
+    dan wilayah tanpa kehilangan informasi sumber.
+
+    Sekolah yang tidak memiliki kode wilayah tetap
+    ditampilkan dengan informasi wilayah kosong.
+    """
+
+    sql = """
+        SELECT
+            s.npsn,
+            s.nama_satuan_pendidikan,
+
+            s.bentuk_pendidikan,
+            s.jenjang_pendidikan,
+            s.status_sekolah,
+
+            s.kode_wilayah,
+
+            w.nama_wilayah,
+            w.tingkat_wilayah,
+
+            s.peserta_didik
+
+        FROM public.sekolah s
+
+        LEFT JOIN public.wilayah w
+            ON w.kode_wilayah = s.kode_wilayah
+
+        ORDER BY
+            s.kode_wilayah NULLS LAST,
+            s.jenjang_pendidikan,
+            s.nama_satuan_pendidikan
+    """
+
+    return execute_query(sql)
+
+
+# ============================================================
+# DATA DISABILITAS
+# ============================================================
+
+def get_data_disabilitas():
+    """
+    Mengambil data disabilitas pada tingkat kelurahan.
+
+    Data kosong tetap NULL dan tidak dianggap nol.
+
+    Data digunakan untuk pemetaan jumlah dan komposisi
+    penyandang disabilitas, bukan untuk menyimpulkan
+    prevalensi disabilitas.
+    """
+
+    sql = """
+        SELECT
+            w.kode_wilayah,
+            w.nama_wilayah,
+
+            k.kode_wilayah AS kode_kecamatan,
+            k.nama_wilayah AS nama_kecamatan,
+
+            d.disabilitas_fisik,
+            d.disabilitas_ganda_multi,
+            d.disabilitas_intelektual,
+            d.disabilitas_mental,
+            d.disabilitas_sensorik_netra,
+            d.disabilitas_sensorik_rungu,
+            d.disabilitas_sensorik_wicara,
+
+            d.grand_total
+
+        FROM public.wilayah w
+
+        INNER JOIN public.wilayah k
+            ON k.kode_wilayah = LEFT(w.kode_wilayah, 6)
+            AND k.tingkat_wilayah = 'KECAMATAN'
+
+        LEFT JOIN public.disabilitas d
+            ON d.kode_wilayah = w.kode_wilayah
+
+        WHERE w.tingkat_wilayah = 'KELURAHAN'
+
+        ORDER BY w.kode_wilayah
+    """
+
+    return execute_query(sql)
+

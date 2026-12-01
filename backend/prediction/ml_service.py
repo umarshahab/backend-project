@@ -15,12 +15,27 @@ MODEL_PATH = (
 )
 
 
+REQUIRED_MODEL_KEYS = {
+    "nama_model",
+    "jumlah_cluster",
+    "model_kmeans",
+    "koefisien_residual_penduduk",
+    "scaler_residual_bansos",
+    "scaler_residual_disabilitas",
+    "scaler_fitur_akhir",
+    "urutan_indikator",
+    "status",
+}
+
+
 @lru_cache(maxsize=1)
 def load_models():
     """
-    Memuat bundle model K-Means SITUAH menggunakan Joblib.
-    Gunakan hanya file model dari sumber tepercaya.
+    Memuat dan memvalidasi model K-Means Dumai.
+
+    Model hanya dimuat satu kali selama cache aktif.
     """
+
     if not MODEL_PATH.exists():
         raise FileNotFoundError(
             f"File model tidak ditemukan: {MODEL_PATH}"
@@ -28,22 +43,12 @@ def load_models():
 
     models = joblib.load(MODEL_PATH)
 
-    required_keys = {
-        "nama_model",
-        "jumlah_cluster",
-        "model_kmeans",
-        "koefisien_residual_penduduk",
-        "scaler_residual_bansos",
-        "scaler_residual_disabilitas",
-        "scaler_fitur_akhir",
-        "urutan_indikator",
-        "status",
-    }
-
     if not isinstance(models, dict):
-        raise TypeError("Bundle model harus berupa dictionary.")
+        raise TypeError(
+            "Bundle model harus berupa dictionary."
+        )
 
-    missing = required_keys - set(models.keys())
+    missing = REQUIRED_MODEL_KEYS - set(models.keys())
 
     if missing:
         raise ValueError(
@@ -56,9 +61,12 @@ def load_models():
 @lru_cache(maxsize=1)
 def get_prediction_engine():
     """
-    Membuat satu instance DumaiEngine untuk digunakan ulang.
-    """
-    # Pastikan bundle dapat dimuat dan strukturnya valid.
-    load_models()
+    Menghasilkan instance DumaiEngine.
 
-    return DumaiEngine(MODEL_PATH)
+    Bundle model diberikan langsung ke engine sehingga
+    tidak perlu membaca file joblib untuk kedua kalinya.
+    """
+
+    models = load_models()
+
+    return DumaiEngine(models)

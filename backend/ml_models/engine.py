@@ -10,6 +10,8 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 from scipy import stats
+from pathlib import Path
+import joblib
 
 FITUR_KEL = [
     'bansos_pbi_jk', 'bansos_pkh', 'bansos_sembako',
@@ -248,6 +250,240 @@ def hitung_gap(data_kecamatan: pd.DataFrame, *, persen_rusak_kota: float,
     return df
 
 
+# ============================================================
+# ANALISIS KERUSAKAN PENDIDIKAN SD
+# ============================================================
+
+KOLOM_PENDIDIKAN_SD = [
+    'nama_kecamatan',
+    'jumlah_sekolah',
+    'ruang_kelas_baik',
+    'rusak_ringan',
+    'rusak_sedang',
+    'rusak_berat',
+    'total_ruang_rusak',
+    'total_ruang_kelas',
+]
+
+
+def hitung_gap_pendidikan_sd(data_kecamatan: pd.DataFrame) -> pd.DataFrame:
+    """
+    Menghitung persentase kerusakan SD setiap kecamatan
+    dan membandingkannya dengan agregat Kota Dumai.
+
+    Pembanding kota dihitung dari total ruang kelas,
+    bukan rata-rata persentase tujuh kecamatan.
+    """
+
+    _wajib(
+        data_kecamatan,
+        KOLOM_PENDIDIKAN_SD,
+        'Data pendidikan SD'
+    )
+
+    df = data_kecamatan.copy()
+
+    df['nama_kecamatan'] = (
+        df['nama_kecamatan']
+        .astype('string')
+        .str.strip()
+        .str.upper()
+    )
+
+    if len(df) != 7 or not df['nama_kecamatan'].is_unique:
+        raise ValueError(
+            'Analisis pendidikan SD memerlukan 7 kecamatan unik.'
+        )
+
+    kolom_angka = [
+        'jumlah_sekolah',
+        'ruang_kelas_baik',
+        'rusak_ringan',
+        'rusak_sedang',
+        'rusak_berat',
+        'total_ruang_rusak',
+        'total_ruang_kelas',
+    ]
+
+    for kolom in kolom_angka:
+        df[kolom] = pd.to_numeric(
+            df[kolom],
+            errors='coerce'
+        )
+
+        if (
+            df[kolom].isna().any()
+            or not np.isfinite(df[kolom].to_numpy(dtype=float)).all()
+            or (df[kolom] < 0).any()
+        ):
+            raise ValueError(
+                f'Data pendidikan SD tidak valid: {kolom}'
+            )
+
+    # Kecamatan tanpa data tidak boleh dianggap memiliki
+    # persentase kerusakan 0%.
+    if (
+        (df['jumlah_sekolah'] <= 0).any()
+        or (df['total_ruang_kelas'] <= 0).any()
+    ):
+        raise ValueError(
+            'Ada kecamatan yang belum memiliki data ruang kelas SD.'
+        )
+
+    # Hitung ulang dari komponen untuk menjaga konsistensi.
+    df['total_ruang_rusak'] = (
+        df['rusak_ringan']
+        + df['rusak_sedang']
+        + df['rusak_berat']
+    )
+
+    df['total_ruang_kelas'] = (
+        df['ruang_kelas_baik']
+        + df['total_ruang_rusak']
+    )
+
+    df['pendidikan_sd_persen_ruang_rusak'] = (
+        df['total_ruang_rusak']
+        / df['total_ruang_kelas']
+        * 100
+    )
+
+    if (df['total_ruang_kelas'] <= 0).any():
+        raise ValueError(
+            'Total ruang kelas harus lebih besar dari nol.'
+        )
+
+    # Agregat kota dihitung dengan pembobotan jumlah ruang kelas.
+    total_rusak_kota = df['total_ruang_rusak'].sum()
+    total_ruang_kota = df['total_ruang_kelas'].sum()
+
+    persen_rusak_kota = (
+        total_rusak_kota / total_ruang_kota * 100
+    )
+
+    df['persentase_rusak_kota'] = persen_rusak_kota
+
+    df['gap_kerusakan_pp'] = (
+        df['pendidikan_sd_persen_ruang_rusak']
+        - persen_rusak_kota
+    )
+
+    df['sinyal_di_atas_rata_kota'] = (
+        df['gap_kerusakan_pp'] > 0
+    )
+
+    df['peringkat_kerusakan'] = (
+        df['pendidikan_sd_persen_ruang_rusak']
+        .rank(method='min', ascending=False)
+        .astype(int)
+    )
+
+    df = df.sort_values(
+        'peringkat_kerusakan'
+    ).reset_index(drop=True)
+
+    df.attrs['persen_rusak_kota'] = float(persen_rusak_kota)
+    df.attrs['total_ruang_rusak_kota'] = int(total_rusak_kota)
+    df.attrs['total_ruang_kelas_kota'] = int(total_ruang_kota)
+
+    return df
+
+
+def rekomendasi_pendidikan_sd(
+    data_gap: pd.DataFrame
+) -> pd.DataFrame:
+    """
+    Membentuk rekomendasi awal berdasarkan kondisi
+    kerusakan ruang kelas SD.
+
+    Hasil bersifat usulan untuk verifikasi instansi,
+    bukan penetapan prioritas resmi.
+    """
+
+    _wajib(
+        data_gap,
+        [
+            'nama_kecamatan',
+            'jumlah_sekolah',
+            'rusak_berat',
+            'total_ruang_rusak',
+            'pendidikan_sd_persen_ruang_rusak',
+            'gap_kerusakan_pp',
+            'peringkat_kerusakan',
+        ],
+        'Gap pendidikan SD'
+    )
+
+    hasil = []
+
+    for _, row in data_gap.iterrows():
+        nama = str(row['nama_kecamatan'])
+        persen = float(
+            row['pendidikan_sd_persen_ruang_rusak']
+        )
+        gap = float(row['gap_kerusakan_pp'])
+        rusak_berat = int(row['rusak_berat'])
+        peringkat = int(row['peringkat_kerusakan'])
+
+        if peringkat == 1:
+            tingkat_telaah = 'Tertinggi'
+        elif peringkat <= 3:
+            tingkat_telaah = 'Perlu perhatian'
+        else:
+            tingkat_telaah = 'Pemantauan'
+
+        if gap > 0:
+            hasil_temuan = (
+                f'Persentase kerusakan ruang kelas SD di {nama} '
+                f'{persen:.2f}%, atau {gap:.2f} poin persentase '
+                f'di atas agregat Kota Dumai.'
+            )
+        else:
+            hasil_temuan = (
+                f'Persentase kerusakan ruang kelas SD di {nama} '
+                f'{persen:.2f}%, atau {abs(gap):.2f} poin persentase '
+                f'di bawah agregat Kota Dumai.'
+            )
+
+        kegiatan = [
+            'Verifikasi kondisi ruang kelas pada sekolah yang memiliki kerusakan.',
+            'Periksa kebutuhan pemeliharaan dan rehabilitasi berdasarkan tingkat kerusakan.',
+            'Validasi jumlah ruang kelas rusak berat bersama perangkat daerah terkait.',
+        ]
+
+        daftar_sekolah = row.get('daftar_sekolah', [])
+
+        if isinstance(daftar_sekolah, str):
+            import json
+            daftar_sekolah = json.loads(daftar_sekolah)
+
+        if not isinstance(daftar_sekolah, list):
+            daftar_sekolah = []
+
+        hasil.append({
+            'wilayah': nama,
+            'sektor': 'Pendidikan',
+            'indikator': 'Persentase kerusakan ruang kelas SD',
+            'daftar_sekolah': daftar_sekolah,
+            'jumlah_sekolah_terdata': int(row['jumlah_sekolah']),
+            'persentase_kerusakan': round(persen, 2),
+            'gap_terhadap_kota_pp': round(gap, 2),
+            'jumlah_ruang_rusak': int(row['total_ruang_rusak']),
+            'jumlah_ruang_rusak_berat': rusak_berat,
+            'peringkat_kerusakan': peringkat,
+            'tingkat_telaah': tingkat_telaah,
+            'hasil_temuan': hasil_temuan,
+            'rekomendasi_kegiatan': ' '.join(
+                f'{i}. {k}'
+                for i, k in enumerate(kegiatan, 1)
+            ),
+            'status_rekomendasi': 'USULAN_BELUM_DIVALIDASI_INSTANSI',
+        })
+
+    return pd.DataFrame(hasil)
+
+
+
 def screening(gap: pd.DataFrame, kelurahan_tinjau: pd.DataFrame) -> pd.DataFrame:
     _wajib(gap, ['nama_kecamatan','gap_kerusakan_pp','gap_idl_pp'], 'Gap')
     _wajib(kelurahan_tinjau, ['kecamatan_induk','kode_wilayah'], 'Outlier')
@@ -389,18 +625,53 @@ class DumaiEngine:
 
     Model file harus disediakan oleh pemilik proyek; load hanya dari sumber tepercaya.
     """
-    def __init__(self, model_path: str | Path):
-        import joblib
-        path = Path(model_path)
-        if not path.is_file():
-            raise FileNotFoundError(f'Berkas .joblib tidak ditemukan: {path}')
-        self.bundle = joblib.load(path)
-        keys = ['model_kmeans','koefisien_residual_penduduk',
-                'scaler_residual_bansos','scaler_residual_disabilitas',
-                'scaler_fitur_akhir','urutan_indikator']
-        _wajib(pd.DataFrame(columns=self.bundle.keys()), keys, 'Bundle model K-Means')
-        if list(self.bundle['urutan_indikator']) != FITUR_KEL[:4]:
-            raise ValueError('Urutan indikator bundle tidak sama dengan referensi Cell75')
+    def __init__(self, model_source):
+        """
+        Menerima model bundle yang sudah dimuat atau path file joblib.
+
+        Jika menerima dictionary, model tidak dimuat ulang.
+        Jika menerima path, model dimuat langsung dari file.
+        """
+
+        if isinstance(model_source, dict):
+            self.models = model_source
+            self.bundle = self.models
+            self.model_path = None
+
+        else:
+            self.model_path = Path(model_source)
+
+            if not self.model_path.exists():
+                raise FileNotFoundError(
+                    f"File model tidak ditemukan: {self.model_path}"
+                )
+
+            self.models = joblib.load(self.model_path)
+            self.bundle = self.models
+
+        if not isinstance(self.models, dict):
+            raise TypeError(
+                "Bundle model harus berupa dictionary."
+            )
+
+        required_keys = {
+            "nama_model",
+            "jumlah_cluster",
+            "model_kmeans",
+            "koefisien_residual_penduduk",
+            "scaler_residual_bansos",
+            "scaler_residual_disabilitas",
+            "scaler_fitur_akhir",
+            "urutan_indikator",
+            "status",
+        }
+
+        missing = required_keys - set(self.models.keys())
+
+        if missing:
+            raise ValueError(
+                f"Komponen model tidak lengkap: {sorted(missing)}"
+            )
 
     def prediksi_kmeans(self, data_kelurahan: pd.DataFrame) -> pd.DataFrame:
         kel = validasi_kelurahan(data_kelurahan)

@@ -1,3 +1,4 @@
+
 import React from 'react'
 import { Loader2 } from 'lucide-react'
 import { cn } from '@/utils/cn'
@@ -7,7 +8,7 @@ const buttonVariants = {
   secondary: 'bg-white border border-gray-300 text-body-dark hover:bg-gray-50 hover:text-gray-900 active:bg-gray-100 active:scale-95 focus-visible:ring-gray-300 shadow-sm',
   outline: 'bg-transparent border border-primary text-primary hover:bg-primary-50 active:scale-95 focus-visible:ring-primary/30',
   danger: 'bg-rose-50 border border-rose-200 text-rose-700 hover:bg-rose-100 active:scale-95 focus-visible:ring-rose-300',
-  ghost: 'bg-transparent text-gray-700 hover:bg-gray-100 hover:text-gray-900 active:scale-95',
+  ghost: 'bg-transparent text-gray-700 hover:bg-gray-100 hover:text-gray-900 active:scale-95 focus-visible:ring-gray-300',
   link: 'bg-transparent text-primary hover:underline p-0 h-auto font-medium',
 }
 
@@ -32,7 +33,18 @@ export function Button({
   type = 'button',
   ...props
 }) {
-  const iconClasses = size === 'xs' || size === 'sm' ? 'w-3.5 h-3.5 shrink-0' : 'w-4 h-4 shrink-0'
+  const iconClasses =
+    size === 'xs' || size === 'sm'
+      ? 'w-3.5 h-3.5 shrink-0'
+      : 'w-4 h-4 shrink-0'
+
+  const hasLeftIcon =
+    typeof LeftIcon === 'function' ||
+    (typeof LeftIcon === 'object' && LeftIcon !== null)
+
+  const hasRightIcon =
+    typeof RightIcon === 'function' ||
+    (typeof RightIcon === 'object' && RightIcon !== null)
 
   return (
     <button
@@ -49,13 +61,15 @@ export function Button({
     >
       {loading ? (
         <Loader2 className={cn(iconClasses, 'animate-spin')} />
-      ) : LeftIcon ? (
+      ) : hasLeftIcon ? (
         <LeftIcon className={iconClasses} />
       ) : null}
-      
+
       {children}
 
-      {!loading && RightIcon && <RightIcon className={iconClasses} />}
+      {!loading && hasRightIcon && (
+        <RightIcon className={iconClasses} />
+      )}
     </button>
   )
 }

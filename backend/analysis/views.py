@@ -186,11 +186,6 @@ def analysis_overview(request):
 
         peringatan_model = [
             (
-                "Model dibuat menggunakan Scikit-learn 1.6.1, "
-                "sedangkan backend menggunakan Scikit-learn 1.9.1. "
-                "Kompatibilitas perlu dikonfirmasi kepada tim ML."
-            ),
-            (
                 "Interpretasi cluster C1 dan C2 perlu mengacu "
                 "pada dokumentasi tim ML."
             ),

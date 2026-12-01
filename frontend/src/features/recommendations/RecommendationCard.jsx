@@ -1,3 +1,4 @@
+
 import React from 'react'
 import {
   MapPin,
@@ -8,6 +9,7 @@ import {
   CheckCircle2,
   Archive,
   RotateCcw,
+  Eye,
 } from 'lucide-react'
 import { Card, CardContent } from '@/components/ui/Card'
 import { Button } from '@/components/ui/Button'
@@ -16,6 +18,7 @@ import { cn } from '@/utils/cn'
 
 export function RecommendationCard({
   item,
+  onView,
   onApply,
   onToggleSave,
   onIgnore,
@@ -52,6 +55,9 @@ export function RecommendationCard({
   const isSaved = item.status === 'tersimpan'
   const isIgnored = item.status === 'diabaikan'
 
+  const isClusterProfile =
+    item.sumberAnalisis === 'KMEANS_D_RESIDUAL_K2'
+
   return (
     <Card
       className={cn(
@@ -69,7 +75,9 @@ export function RecommendationCard({
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2">
               <span className="text-2xs font-semibold text-blue-700 bg-blue-50/80 border border-blue-100 px-2.5 py-0.5 rounded-full">
-                {item.kategori || item.sektor || 'Sektoral'}
+                {isClusterProfile
+                  ? 'Profil Klaster K-Means'
+                  : item.kategori || item.sektor || 'Sektoral'}
               </span>
               <Badge variant={getPriorityVariant(item.prioritas)} size="xs">
                 Prioritas {item.prioritas}
@@ -77,11 +85,17 @@ export function RecommendationCard({
             </div>
 
             <div className="flex items-center gap-1.5">
-              {item.confidence && (
+              {isClusterProfile ? (
                 <span className="text-2xs text-gray-500 font-medium">
-                  AI: <span className="font-semibold text-gray-700">{item.confidence}</span>
+                  Model: <span className="font-semibold text-gray-700">D-Residual K2</span>
                 </span>
-              )}
+              ) : item.confidence !== null &&
+                item.confidence !== undefined &&
+                item.confidence !== '' ? (
+                <span className="text-2xs text-gray-500 font-medium">
+                  Keyakinan: <span className="font-semibold text-gray-700">{item.confidence}</span>
+                </span>
+              ) : null}
               {getStatusBadge(item.status)}
             </div>
           </div>
@@ -94,7 +108,7 @@ export function RecommendationCard({
             <p className="text-xs text-gray-600 leading-relaxed line-clamp-2">
               {item.deskripsi}
             </p>
-          </div>
+          </div>  
 
           {/* Applied Notice Banner if status is diterapkan */}
           {isApplied && (
@@ -154,18 +168,33 @@ export function RecommendationCard({
         {/* Action Buttons Footer */}
         <div className="pt-3 border-t border-gray-100 flex flex-wrap items-center justify-between gap-2">
           {isIgnored ? (
-            <div className="flex items-center justify-between w-full">
-              <span className="text-2xs text-gray-400 italic">Kebijakan ini diabaikan</span>
-              <Button
-                variant="ghost"
-                size="sm"
-                leftIcon={RotateCcw}
-                onClick={() => onRestore(item)}
-                disabled={isUpdating}
-                className="text-xs text-gray-600 hover:text-gray-900 rounded-md"
-              >
-                Pulihkan
-              </Button>
+            <div className="flex items-center justify-between w-full gap-2">
+              <span className="text-2xs text-gray-400 italic">
+                Kebijakan ini diabaikan
+              </span>
+
+              <div className="flex items-center gap-1.5">
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  leftIcon={Eye}
+                  onClick={() => onView?.(item)}
+                  className="text-xs text-gray-600 hover:text-primary rounded-md"
+                >
+                  Detail
+                </Button>
+
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  leftIcon={RotateCcw}
+                  onClick={() => onRestore(item)}
+                  disabled={isUpdating}
+                  className="text-xs text-gray-600 hover:text-gray-900 rounded-md"
+                >
+                  Pulihkan
+                </Button>
+              </div>
             </div>
           ) : (
             <>
@@ -198,7 +227,17 @@ export function RecommendationCard({
                 </Button>
               </div>
 
-              <div className="flex items-center gap-2">
+              <div className="flex items-center gap-1.5">
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  leftIcon={Eye}
+                  onClick={() => onView?.(item)}
+                  className="text-xs text-gray-600 hover:text-primary rounded-md"
+                >
+                  Detail
+                </Button>
+
                 <Button
                   variant={isApplied ? 'secondary' : 'primary'}
                   size="sm"
@@ -218,7 +257,7 @@ export function RecommendationCard({
             </>
           )}
         </div>
-      </CardContent>
+      </CardContent>  
     </Card>
   )
 }

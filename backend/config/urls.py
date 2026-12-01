@@ -40,4 +40,9 @@ urlpatterns = [
         import_wilayah_page,
         name="import-wilayah-page",
     ),
+
+    path(
+    "api/recommendations/",
+    include("dashboard.recommendation_urls"),
+),
 ]

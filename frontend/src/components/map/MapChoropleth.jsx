@@ -5,36 +5,50 @@ import L from 'leaflet'
 import 'leaflet/dist/leaflet.css'
 import { formatNumber, formatPercent } from '@/utils/formatters'
 
-// Helper component to adjust bounds automatically
+// Helper component to adjust bounds automatically and handle CSS entrance resize
 function FitBounds({ geojson }) {
   const map = useMap()
 
   useEffect(() => {
-    if (geojson && map) {
-      try {
-        const geoLayer = L.geoJSON(geojson)
-        const bounds = geoLayer.getBounds()
+    if (!map) return
 
-        if (bounds.isValid()) {
-          map.fitBounds(bounds, {
-            padding: [25, 25],
-            maxZoom: 12,
-          })
+    const syncView = () => {
+      try {
+        map.invalidateSize()
+        if (geojson) {
+          const geoLayer = L.geoJSON(geojson)
+          const bounds = geoLayer.getBounds()
+          if (bounds.isValid()) {
+            map.fitBounds(bounds, {
+              padding: [25, 25],
+              maxZoom: 12,
+            })
+          }
         }
       } catch {
         // Ignore bounds calculation error
       }
     }
+
+    syncView()
+    const timer = setTimeout(syncView, 350)
+    return () => clearTimeout(timer)
   }, [geojson, map])
 
   return null
 }
 
-// Color classification based on social assistance ratio
-function getColor(kategori) {
-  if (kategori === 'Tinggi') return '#1B5E20'
-  if (kategori === 'Sedang') return '#52B774'
-  if (kategori === 'Rendah') return '#85D3A0'
+// Color classification based on WSM priority / social assistance ratio
+function getColor(kategori, prioritas) {
+  if (kategori === 'Tinggi' || kategori === 'Rasio tinggi' || prioritas === 1 || prioritas === 2) {
+    return '#15803d'
+  }
+  if (kategori === 'Sedang' || (prioritas >= 3 && prioritas <= 5)) {
+    return '#4ade80'
+  }
+  if (kategori === 'Rendah' || kategori === 'Rasio rendah' || prioritas >= 6) {
+    return '#bbf7d0'
+  }
 
   return '#CBD5E1'
 }
@@ -89,11 +103,11 @@ export function MapChoropleth({
     const stats = getFeatureStats(feature)
 
     return {
-      fillColor: getColor(stats.kategori),
+      fillColor: getColor(stats.kategori, stats.prioritas),
       weight: 2,
       opacity: 1,
       color: '#FFFFFF',
-      fillOpacity: stats.kategori ? 0.85 : 0.35,
+      fillOpacity: stats.kategori || stats.prioritas ? 0.85 : 0.35,
     }
   }
 
@@ -109,10 +123,11 @@ export function MapChoropleth({
 
     const penduduk = Number(stats.penduduk || 0)
     const totalBansos = Number(stats.total_bansos || 0)
-    const pbi = Number(stats.pbi_jk || 0)
-    const pkh = Number(stats.pkh || 0)
-    const sembako = Number(stats.sembako || 0)
     const persentase = Number(stats.persentase || 0)
+    const skorWsm = Number(stats.skor_wsm || 0)
+    const prioritas = stats.prioritas || '-'
+    const belumBekerja = Number(stats.persen_belum_bekerja || 0)
+    const rusakSdSmp = Number(stats.persen_rusak_sd_smp || 0)
 
     const kategori = stats.kategori || 'Belum tersedia'
 
@@ -120,13 +135,10 @@ export function MapChoropleth({
     layer.bindTooltip(
       `<div class="p-1">
         <strong class="text-xs text-gray-900 block">
-          ${nama}
+          #${prioritas} ${nama}
         </strong>
-        <span class="text-[11px] text-gray-600">
-          Rasio Penerima Bansos:
-          <b class="text-primary">
-            ${formatPercent(persentase)}
-          </b>
+        <span class="text-[11px] text-gray-600 block">
+          Skor WSM: <b class="text-primary">${skorWsm.toFixed(1)}</b> • Bansos: <b>${formatPercent(persentase)}</b>
         </span>
       </div>`,
       {
@@ -139,90 +151,40 @@ export function MapChoropleth({
     layer.bindPopup(
       `<div class="p-2 font-sans">
         <h4 class="text-sm font-bold text-gray-900 border-b pb-1 mb-2">
-          Kecamatan ${nama}
+          Kecamatan ${nama} (#${prioritas} WSM)
         </h4>
 
         <div class="space-y-1 text-xs text-gray-600">
-
           <div class="flex justify-between gap-4">
             <span>Periode Data:</span>
-            <strong class="text-gray-800">
-              ${selectedYear}
-            </strong>
+            <strong class="text-gray-800">${selectedYear}</strong>
           </div>
-
+          <div class="flex justify-between gap-4">
+            <span>Skor Prioritas WSM:</span>
+            <strong class="text-primary">${skorWsm.toFixed(2)} (${kategori})</strong>
+          </div>
           <div class="flex justify-between gap-4">
             <span>Jumlah Penduduk:</span>
-            <strong class="text-gray-800">
-              ${formatNumber(penduduk)} Jiwa
-            </strong>
+            <strong class="text-gray-800">${formatNumber(penduduk)} Jiwa</strong>
           </div>
-
-          <div class="border-t my-2 pt-2">
-            <strong class="text-gray-800 block mb-1">
-              Rincian Bantuan Sosial
-            </strong>
-
-            <div class="flex justify-between gap-4">
-              <span>PBI-JK:</span>
-              <strong class="text-gray-800">
-                ${formatNumber(pbi)}
-              </strong>
-            </div>
-
-            <div class="flex justify-between gap-4">
-              <span>PKH:</span>
-              <strong class="text-gray-800">
-                ${formatNumber(pkh)}
-              </strong>
-            </div>
-
-            <div class="flex justify-between gap-4">
-              <span>Sembako:</span>
-              <strong class="text-gray-800">
-                ${formatNumber(sembako)}
-              </strong>
-            </div>
-          </div>
-
-          <div class="flex justify-between gap-4 border-t pt-2">
-            <span>Akumulasi Penerima Program:</span>
-            <strong class="text-rose-600">
-              ${formatNumber(totalBansos)}
-            </strong>
-          </div>
-
           <div class="flex justify-between gap-4">
             <span>Rasio Penerima Bansos:</span>
-            <strong class="text-primary font-bold">
-              ${formatPercent(persentase)}
-            </strong>
+            <strong class="text-gray-800">${formatPercent(persentase)} (${formatNumber(totalBansos)})</strong>
           </div>
-
-          <div class="flex justify-between gap-4 pt-2 border-t">
-            <span>Klasifikasi:</span>
-            <span class="px-2 py-0.5 rounded text-[10px] font-semibold ${
-              kategori === 'Tinggi'
-                ? 'bg-emerald-100 text-emerald-800'
-                : kategori === 'Sedang'
-                  ? 'bg-green-100 text-green-800'
-                  : kategori === 'Rendah'
-                    ? 'bg-lime-100 text-lime-800'
-                    : 'bg-gray-100 text-gray-600'
-            }">
-              ${kategori}
-            </span>
+          <div class="flex justify-between gap-4">
+            <span>Belum/Tidak Bekerja:</span>
+            <strong class="text-gray-800">${formatPercent(belumBekerja)}</strong>
           </div>
-
-          <p class="text-[10px] text-gray-500 border-t pt-2 mt-2">
-            Rasio dihitung dari akumulasi PBI-JK, PKH, dan
-            sembako dibandingkan jumlah penduduk. Penerima
-            antarprogram mungkin tercatat lebih dari satu kali.
-            Angka ini bukan persentase penduduk miskin.
-          </p>
-
+          <div class="flex justify-between gap-4">
+            <span>Kerusakan SD–SMP:</span>
+            <strong class="text-gray-800">${formatPercent(rusakSdSmp)}</strong>
+          </div>
         </div>
-      </div>`
+      </div>`,
+      {
+        maxWidth: 280,
+        className: 'leaflet-popup-custom',
+      }
     )
 
     // Map interactions
@@ -269,6 +231,7 @@ export function MapChoropleth({
         center={dumaiCenter}
         zoom={10}
         scrollWheelZoom={false}
+        style={{ height: '100%', width: '100%' }}
         className="w-full h-full z-10"
       >
         <TileLayer

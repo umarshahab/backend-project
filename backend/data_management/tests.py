@@ -180,3 +180,14 @@ class DatasetProcessingPipelineTests(SimpleTestCase):
         )
         self.assertEqual(cleaned["ruang_kelas_rusak_total"], 4)
         self.assertEqual(cleaned["tahun"], 2025)
+
+    def test_data_table_lists_status_pernikahan_and_excludes_infrastruktur(self):
+        from data_management.data_table_views import DataTableDatasetAPIView
+
+        req = self._auth_get("/api/data/datasets/")
+        resp = DataTableDatasetAPIView.as_view()(req)
+        self.assertEqual(resp.status_code, 200)
+        self.assertNotIn("Infrastruktur", resp.data["categories"])
+        ds_map = {item["key"]: item for item in resp.data["datasets"]}
+        self.assertIn("status_pernikahan", ds_map)
+        self.assertEqual(ds_map["status_pernikahan"]["category"], "Kependudukan")

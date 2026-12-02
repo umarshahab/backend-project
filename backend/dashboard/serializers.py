@@ -23,6 +23,11 @@ class RecommendationSerializer(serializers.ModelSerializer):
         allow_blank=True,
     )
 
+    detailSekolah = serializers.JSONField(
+        source="detail_sekolah",
+        required=False,
+    )
+
     createdAt = serializers.DateTimeField(
         source="created_at",
         read_only=True,
@@ -50,6 +55,7 @@ class RecommendationSerializer(serializers.ModelSerializer):
             "status",
             "catatanAksi",
             "sumberAnalisis",
+            "detailSekolah",
             "tanggal_diterapkan",
             "createdAt",
             "updatedAt",

@@ -2,6 +2,7 @@
 import json
 
 from django.conf import settings
+from django.core.cache import cache
 from django.contrib.auth import (
     authenticate,
     get_user_model,
@@ -15,6 +16,7 @@ from django.views.decorators.csrf import (
     ensure_csrf_cookie,
 )
 from django.views.decorators.http import require_GET, require_POST
+from dashboard.audit import record_activity
 from .models import UserProfile
 
 User = get_user_model()
@@ -85,6 +87,17 @@ def csrf_token(request):
     })
 
 
+def _client_ip(request) -> str:
+    forwarded = request.META.get("HTTP_X_FORWARDED_FOR", "")
+    if forwarded:
+        return forwarded.split(",")[0].strip()
+    return request.META.get("REMOTE_ADDR", "unknown")
+
+
+def _rate_limit_key(prefix: str, request, identity: str = "") -> str:
+    return f"ratelimit:{prefix}:{_client_ip(request)}:{identity.lower()}"
+
+
 @csrf_protect
 @require_POST
 def login_view(request):
@@ -103,9 +116,17 @@ def login_view(request):
             "detail": "Email dan password wajib diisi."
         }, status=400)
 
+    limit_key = _rate_limit_key("login", request, email)
+    attempts = cache.get(limit_key, 0)
+    if attempts >= 10:
+        return JsonResponse({
+            "detail": "Terlalu banyak percobaan login gagal. Coba lagi dalam 5 menit."
+        }, status=429)
+
     user = User.objects.filter(email__iexact=email).first()
 
     if user is None:
+        cache.set(limit_key, attempts + 1, timeout=300)
         return JsonResponse({
             "detail": "Email atau password salah."
         }, status=401)
@@ -117,6 +138,7 @@ def login_view(request):
     )
 
     if authenticated_user is None:
+        cache.set(limit_key, attempts + 1, timeout=300)
         return JsonResponse({
             "detail": "Email atau password salah."
         }, status=401)
@@ -126,7 +148,15 @@ def login_view(request):
             "detail": "Akun tidak aktif. Hubungi administrator."
         }, status=403)
 
+    cache.delete(limit_key)
     login(request, authenticated_user)
+
+    record_activity(
+        authenticated_user,
+        "masuk ke sistem",
+        authenticated_user.email or authenticated_user.username,
+        "Autentikasi",
+    )
 
     return JsonResponse({
         "user": user_payload(authenticated_user),
@@ -137,6 +167,13 @@ def login_view(request):
 @csrf_protect
 @require_POST
 def logout_view(request):
+    if request.user.is_authenticated:
+        record_activity(
+            request.user,
+            "keluar dari sesi sistem",
+            request.user.email or request.user.username,
+            "Autentikasi",
+        )
     logout(request)
 
     return JsonResponse({
@@ -171,6 +208,14 @@ def forgot_password(request):
         return JsonResponse({
             "detail": "Email wajib diisi."
         }, status=400)
+
+    fp_key = _rate_limit_key("forgot", request, email)
+    fp_attempts = cache.get(fp_key, 0)
+    if fp_attempts >= 5:
+        return JsonResponse({
+            "detail": "Permintaan reset password melebihi batas. Coba lagi nanti."
+        }, status=429)
+    cache.set(fp_key, fp_attempts + 1, timeout=600)
 
     form = PasswordResetForm({"email": email})
 

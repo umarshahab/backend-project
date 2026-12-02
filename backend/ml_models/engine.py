@@ -434,13 +434,13 @@ def rekomendasi_pendidikan_sd(
 
         if gap > 0:
             hasil_temuan = (
-                f'Persentase kerusakan ruang kelas SD di {nama} '
+                f'Persentase kerusakan ruang kelas SD-SMP di {nama} '
                 f'{persen:.2f}%, atau {gap:.2f} poin persentase '
                 f'di atas agregat Kota Dumai.'
             )
         else:
             hasil_temuan = (
-                f'Persentase kerusakan ruang kelas SD di {nama} '
+                f'Persentase kerusakan ruang kelas SD-SMP di {nama} '
                 f'{persen:.2f}%, atau {abs(gap):.2f} poin persentase '
                 f'di bawah agregat Kota Dumai.'
             )
@@ -460,11 +460,39 @@ def rekomendasi_pendidikan_sd(
         if not isinstance(daftar_sekolah, list):
             daftar_sekolah = []
 
+        daftar_sekolah_normal = []
+        for s in daftar_sekolah:
+            if not isinstance(s, dict):
+                continue
+            baik = int(s.get('ruang_kelas_baik', 0) or 0)
+            ringan = int(s.get('rusak_ringan', 0) or 0)
+            sedang = int(s.get('rusak_sedang', 0) or 0)
+            berat = int(s.get('rusak_berat', 0) or 0)
+            total_rusak = int(s.get('total_ruang_rusak', ringan + sedang + berat) or 0)
+            total_kelas = int(s.get('total_ruang_kelas', baik + ringan + sedang + berat) or 0)
+            persen_sekolah = (
+                round(float(s['persen_rusak']), 2)
+                if s.get('persen_rusak') is not None
+                else (round(100.0 * total_rusak / total_kelas, 2) if total_kelas > 0 else 0.0)
+            )
+            daftar_sekolah_normal.append({
+                'npsn': str(s.get('npsn', '') or ''),
+                'nama_sekolah': str(s.get('nama_sekolah', '') or ''),
+                'jenjang': str(s.get('jenjang', '') or ''),
+                'ruang_kelas_baik': baik,
+                'rusak_ringan': ringan,
+                'rusak_sedang': sedang,
+                'rusak_berat': berat,
+                'total_ruang_rusak': total_rusak,
+                'total_ruang_kelas': total_kelas,
+                'persen_rusak': persen_sekolah,
+            })
+
         hasil.append({
             'wilayah': nama,
             'sektor': 'Pendidikan',
-            'indikator': 'Persentase kerusakan ruang kelas SD',
-            'daftar_sekolah': daftar_sekolah,
+            'indikator': 'Persentase kerusakan ruang kelas SD-SMP',
+            'daftar_sekolah': daftar_sekolah_normal,
             'jumlah_sekolah_terdata': int(row['jumlah_sekolah']),
             'persentase_kerusakan': round(persen, 2),
             'gap_terhadap_kota_pp': round(gap, 2),

@@ -11,6 +11,7 @@ from rest_framework.views import APIView
 from rest_framework.response import Response
 from rest_framework import status
 from rest_framework.authentication import SessionAuthentication
+from dashboard.audit import record_activity
 
 from .views import CategoryPermission
 
@@ -162,6 +163,33 @@ DATASETS = {
             "laju_pertumbuhan_total",
         ],
     },
+    "pekerjaan_penduduk": {
+        "category": "Kependudukan",
+        "label": "Tenaga Kerja & Pekerjaan Penduduk",
+        "table": "pekerjaan_penduduk",
+        "has_year": True,
+        "fields": [
+            "tahun",
+            "kategori_pekerjaan",
+            "jumlah_laki_laki",
+            "jumlah_perempuan",
+            "jumlah",
+        ],
+    },
+    "status_pernikahan": {
+        "category": "Kependudukan",
+        "label": "Status Pernikahan Penduduk",
+        "table": "status_pernikahan",
+        "has_year": False,
+        "fields": [
+            "belum_kawin",
+            "kawin_nikah",
+            "cerai_hidup",
+            "cerai_mati",
+            "belum_ditentukan",
+            "grand_total",
+        ],
+    },
 }
 
 
@@ -170,7 +198,6 @@ CATEGORY_NAMES = [
     "Kesehatan",
     "Sosial",
     "Kependudukan",
-    "Infrastruktur",
 ]
 
 
@@ -221,6 +248,12 @@ FIELD_LABELS = {
     "laju_pertumbuhan_laki": "Laju Pertumbuhan Laki-laki",
     "laju_pertumbuhan_perempuan": "Laju Pertumbuhan Perempuan",
     "laju_pertumbuhan_total": "Laju Pertumbuhan Total",
+    "kategori_pekerjaan": "Kategori Pekerjaan",
+    "belum_kawin": "Belum Kawin",
+    "kawin_nikah": "Kawin / Nikah",
+    "cerai_hidup": "Cerai Hidup",
+    "cerai_mati": "Cerai Mati",
+    "belum_ditentukan": "Belum Ditentukan",
     "ruang_kelas_baik": "Ruang Kelas Baik",
     "ruang_kelas_rusak_ringan": "Ruang Kelas Rusak Ringan",
     "ruang_kelas_rusak_sedang": "Ruang Kelas Rusak Sedang",
@@ -499,6 +532,13 @@ class DataTableExportAPIView(
         output.seek(0)
 
         filename = f"{dataset_key}.xlsx"
+
+        record_activity(
+            request,
+            "mengekspor tabel data ke Excel",
+            f"{dataset['label']} ({filename})",
+            "Pengolahan Data",
+        )
 
         response = HttpResponse(
             output.getvalue(),

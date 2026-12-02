@@ -277,21 +277,6 @@ export const MOCK_RECOMMENDATIONS = [
     tanggalDiterapkan: '2025-01-22T08:00:00Z',
     created_at: '2025-01-15T08:30:00Z',
   },
-  {
-    id: 'rec-006',
-    prioritas: 'Rendah',
-    kategori: 'Ekonomi Kreatif',
-    sektor: 'UMKM & Perdagangan',
-    lokasi: 'Seluruh Dumai',
-    judul: 'Digitalisasi UMKM Kerajinan & Olahan Laut',
-    deskripsi: 'Pelatihan e-commerce, sertifikasi halal gratis, dan standardisasi kemasan bagi 350 UMKM binaan.',
-    dampak: 'Omzet UMKM +18,5%',
-    targetWaktu: 'Q4 2026',
-    opd: 'Diskop UKM & Perindag',
-    confidence: '86,7%',
-    status: 'baru',
-    created_at: '2025-01-14T13:20:00Z',
-  },
 ]
 
 export const MOCK_INSIGHTS = {
@@ -393,35 +378,61 @@ export const MOCK_INSIGHTS = {
       selisih: 7524,
       perubahan_persen: 2.12,
     },
+    tenaga_kerja: {
+      tersedia: true,
+      total: 355256,
+      bekerja: 175908,
+      belum_bekerja: 149673,
+      persen_bekerja: 49.52,
+      persen_belum_bekerja: 42.13,
+    },
   },
   kpis: {
     klasterKmeans: {
       nilai: 'C1: 11 | C2: 25',
-      subnilai: '30,56% vs 69,44% dari 36 kelurahan',
-      status: 'K-Means K2',
+      subnilai: 'C1 lebih tinggi, C2 lebih rendah dari prediksi penduduk (AI K-Means)',
+      status: 'Model AI K2',
       badge: 'info',
     },
     kelurahanOutlier: {
       nilai: '8 Kelurahan',
-      subnilai: '15 flag statistik (IQR 1,5 & MAD 3,5)',
+      subnilai: '15 flag pencilan (Perhitungan IQR & MAD)',
       status: 'Perlu Tinjau',
       badge: 'warning',
     },
     pendidikanSd: {
       nilai: '52,15%',
-      subnilai: '559 dari 1.072 ruang rusak • Tertinggi SUNGAI SEMBILAN (66,14%)',
-      status: '2 Kec > Kota',
+      subnilai: 'SD–SMP: 559 dari 1.072 ruang rusak • Tertinggi SUNGAI SEMBILAN',
+      status: 'Pendidikan SD–SMP',
       badge: 'danger',
     },
-    pertumbuhanPenduduk: {
-      nilai: '+2,12%',
-      subnilai: '355.256 → 362.780 jiwa (2023–2024)',
-      status: 'Data Demografi',
+    tenagaKerja: {
+      nilai: '57,87% Bekerja',
+      subnilai: '42,13% belum/tidak bekerja • Tertinggi MEDANG KAMPAI',
+      status: 'Tenaga Kerja 2025',
       badge: 'success',
     },
   },
+  sorotanUtama: [
+    {
+      id: 'fokus-wilayah',
+      judul: 'Fokus Klaster & Prioritas Wilayah',
+      badge: 'Perlu Tinjau',
+      badgeVariant: 'danger',
+      deskripsi:
+        'K-Means AI: C1 (11 kelurahan) memiliki pencatatan BANSOS & disabilitas lebih tinggi dari prediksi penduduk, sedangkan C2 (25 kelurahan) lebih rendah.',
+    },
+    {
+      id: 'kemajuan-sektor',
+      judul: 'Rasio Tenaga Kerja & Pendidikan SD–SMP',
+      badge: 'Terpantau',
+      badgeVariant: 'success',
+      deskripsi:
+        'Tenaga kerja bekerja 57,87% (belum/tidak bekerja 42,13%). Kerusakan sarana SD–SMP kota 52,15%.',
+    },
+  ],
   sintesisKebijakan: {
-    judul: 'Sintesis Analitik Lintas Sektor Kota Dumai (Model K-Means & Database Sektoral)',
+    judul: 'Kesimpulan & Rekomendasi Utama',
     ringkasan:
       'Model D_RESIDUAL_PENDUDUK mengelompokkan 36 kelurahan menjadi C1 (11 kelurahan) dan C2 (25 kelurahan) serta menandai 8 kelurahan outlier untuk verifikasi instansi.',
     model: 'D_RESIDUAL_PENDUDUK (K-Means D-Residual K2)',

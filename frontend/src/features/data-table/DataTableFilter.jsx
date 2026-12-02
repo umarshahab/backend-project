@@ -22,7 +22,6 @@ export function DataTableFilter({
     'Kesehatan',
     'Sosial',
     'Kependudukan',
-    'Infrastruktur',
   ],
 }) {
   const hasFilter =

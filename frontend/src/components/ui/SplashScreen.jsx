@@ -3,10 +3,10 @@ import { DumaiLogo } from '@/components/layout/DumaiBrand'
 import { useUIStore } from '@/store/useUIStore'
 import { cn } from '@/utils/cn'
 
-export function SplashScreen({ minDisplayTime = 700, onFinished }) {
+export function SplashScreen({ minDisplayTime = 120, onFinished }) {
   const [visible, setVisible] = useState(true)
   const [fading, setFading] = useState(false)
-  const [progress, setProgress] = useState(20)
+  const [progress, setProgress] = useState(35)
   const { setAppLoaded } = useUIStore()
 
   useEffect(() => {
@@ -17,9 +17,9 @@ export function SplashScreen({ minDisplayTime = 700, onFinished }) {
           clearInterval(progressTimer)
           return 95
         }
-        return prev + Math.floor(Math.random() * 22 + 12)
+        return prev + Math.floor(Math.random() * 25 + 20)
       })
-    }, 90)
+    }, 50)
 
     // Complete loader after minimum display time with coordinated smooth page reveal
     const timer = setTimeout(() => {
@@ -31,7 +31,7 @@ export function SplashScreen({ minDisplayTime = 700, onFinished }) {
       setTimeout(() => {
         setVisible(false)
         if (onFinished) onFinished()
-      }, 550) // smooth fade transition duration
+      }, 220) // fast smooth fade transition
     }, minDisplayTime)
 
     return () => {

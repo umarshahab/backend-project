@@ -52,7 +52,7 @@ export function DataTablePage() {
   const datasetsQuery = useQuery({
     queryKey: ['dataTableDatasets'],
     queryFn: () => dataTableApi.getDatasets(),
-    staleTime: 5 * 60 * 1000,
+    staleTime: 0,
   })
 
   const allDatasets = datasetsQuery.data?.datasets || []
@@ -64,7 +64,6 @@ export function DataTablePage() {
       'Kesehatan',
       'Sosial',
       'Kependudukan',
-      'Infrastruktur',
     ]),
   ]
 

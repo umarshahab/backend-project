@@ -114,15 +114,13 @@ def get_data_kecamatan():
 
     return execute_query(sql)
 
-# DATA KERUSAKAN SARANA PENDIDIKAN SD
+# DATA KERUSAKAN SARANA PENDIDIKAN SD-SMP
 
-def get_data_pendidikan_sd():
+def get_data_pendidikan_sd_smp():
     """
-    Mengambil agregat kerusakan ruang kelas SD tahun 2025
+    Mengambil agregat kerusakan ruang kelas SD dan SMP tahun 2025
     berdasarkan 7 kecamatan di Kota Dumai.
-
-    Menghasilkan agregat kecamatan sekaligus daftar sekolah
-    beserta rincian kerusakan ruang kelasnya.
+    Data kerusakan yang tersedia hanya mencakup jenjang SD-SMP.
     """
 
     sql = """
@@ -131,6 +129,7 @@ def get_data_pendidikan_sd():
                 LEFT(s.kode_wilayah, 6) AS kode_kecamatan,
                 TRIM(k.npsn) AS npsn,
                 MAX(TRIM(s.nama_satuan_pendidikan)) AS nama_sekolah,
+                MAX(UPPER(TRIM(s.jenjang_pendidikan))) AS jenjang,
 
                 SUM(COALESCE(k.ruang_kelas_baik, 0))
                     AS ruang_kelas_baik,
@@ -151,7 +150,7 @@ def get_data_pendidikan_sd():
 
             WHERE
                 k.tahun = 2025
-                AND UPPER(TRIM(s.jenjang_pendidikan)) = 'SD'
+                AND UPPER(TRIM(s.jenjang_pendidikan)) IN ('SD', 'SMP')
 
             GROUP BY
                 LEFT(s.kode_wilayah, 6),
@@ -184,12 +183,25 @@ def get_data_pendidikan_sd():
                     JSONB_BUILD_OBJECT(
                         'npsn', npsn,
                         'nama_sekolah', nama_sekolah,
+                        'jenjang', jenjang,
                         'ruang_kelas_baik', ruang_kelas_baik,
                         'rusak_ringan', rusak_ringan,
                         'rusak_sedang', rusak_sedang,
                         'rusak_berat', rusak_berat,
                         'total_ruang_rusak',
-                            rusak_ringan + rusak_sedang + rusak_berat
+                            rusak_ringan + rusak_sedang + rusak_berat,
+                        'total_ruang_kelas',
+                            ruang_kelas_baik + rusak_ringan + rusak_sedang + rusak_berat,
+                        'persen_rusak',
+                            CASE
+                                WHEN (ruang_kelas_baik + rusak_ringan + rusak_sedang + rusak_berat) > 0
+                                THEN ROUND(
+                                    ((rusak_ringan + rusak_sedang + rusak_berat)::numeric * 100.0)
+                                    / (ruang_kelas_baik + rusak_ringan + rusak_sedang + rusak_berat),
+                                    2
+                                )
+                                ELSE 0
+                            END
                     )
                     ORDER BY nama_sekolah
                 ) AS daftar_sekolah
@@ -232,6 +244,58 @@ def get_data_pendidikan_sd():
         WHERE w.tingkat_wilayah = 'KECAMATAN'
 
         ORDER BY w.kode_wilayah
+    """
+
+    return execute_query(sql)
+
+
+def get_data_pendidikan_sd():
+    """Alias kompatibilitas yang mengembalikan data kerusakan SD-SMP."""
+    return get_data_pendidikan_sd_smp()
+
+
+# DATA TENAGA KERJA (PEKERJAAN PENDUDUK)
+
+def get_data_tenaga_kerja():
+    """
+    Mengambil agregat ketenagakerjaan dari tabel pekerjaan_penduduk
+    untuk tingkat KECAMATAN dan KELURAHAN.
+    """
+
+    sql = """
+        SELECT
+            w.kode_wilayah,
+            w.nama_wilayah,
+            w.tingkat_wilayah,
+            COALESCE(MAX(p.tahun), 2025) AS tahun,
+            COALESCE(SUM(p.jumlah), 0) AS total_penduduk_kerja,
+            COALESCE(SUM(CASE WHEN p.kategori_pekerjaan = 'Belum/Tidak Bekerja' THEN p.jumlah ELSE 0 END), 0) AS belum_bekerja,
+            COALESCE(SUM(CASE WHEN p.kategori_pekerjaan IN ('Pelajar/Mahasiswa', 'Pensiunan') THEN p.jumlah ELSE 0 END), 0) AS non_angkatan_lain,
+            COALESCE(SUM(CASE WHEN p.kategori_pekerjaan NOT IN ('Belum/Tidak Bekerja', 'Pelajar/Mahasiswa', 'Pensiunan') THEN p.jumlah ELSE 0 END), 0) AS bekerja
+        FROM public.wilayah w
+        LEFT JOIN public.pekerjaan_penduduk p
+            ON p.kode_wilayah = w.kode_wilayah
+        WHERE w.tingkat_wilayah IN ('KECAMATAN', 'KELURAHAN', 'KOTA')
+        GROUP BY w.kode_wilayah, w.nama_wilayah, w.tingkat_wilayah
+        ORDER BY w.tingkat_wilayah, w.kode_wilayah
+    """
+
+    return execute_query(sql)
+
+
+def get_data_kategori_pekerjaan_kota():
+    """Mengambil rincian kategori pekerjaan penduduk tingkat Kota Dumai."""
+
+    sql = """
+        SELECT
+            kategori_pekerjaan,
+            COALESCE(SUM(jumlah_laki_laki), 0) AS jumlah_laki_laki,
+            COALESCE(SUM(jumlah_perempuan), 0) AS jumlah_perempuan,
+            COALESCE(SUM(jumlah), 0) AS jumlah
+        FROM public.pekerjaan_penduduk
+        WHERE kode_wilayah = '1472'
+        GROUP BY kategori_pekerjaan
+        ORDER BY jumlah DESC
     """
 
     return execute_query(sql)

@@ -1,9 +1,15 @@
 from django.contrib import admin
-from django.urls import path, include
+from django.contrib.auth.decorators import login_required
 from django.http import JsonResponse
 from django.shortcuts import render
+from django.urls import include, path
+
+from dashboard.audit_views import activity_log_list, system_logs_view
+from dashboard.insight_views import get_insights
+from dashboard.views import geo_kecamatan
 
 
+@login_required
 def import_wilayah_page(request):
     return render(request, "import_wilayah.html")
 
@@ -12,13 +18,6 @@ def home(request):
     return JsonResponse({
         "success": True,
         "message": "Backend SITUAH API berjalan",
-        "endpoints": {
-            "wilayah": "/api/wilayah/",
-            "import_wilayah": "/api/import/wilayah/",
-            "prediction": "/api/prediction/",
-            "dashboard": "/api/dashboard/summary",
-            "admin": "/admin/",
-        }
     })
 
 
@@ -29,22 +28,18 @@ urlpatterns = [
     path("api/auth/", include("authentication.urls")),
     path("api/users/", include("authentication.user_urls")),
 
-    path("api/insights/", include("dashboard.insight_urls")),
-
+    path("api/insights/", get_insights, name="get-insights"),
     path("api/prediction/", include("prediction.urls")),
     path("api/analysis/", include("analysis.urls")),
 
     path("api/dashboard/", include("dashboard.urls")),
+    path("api/geo/kecamatan", geo_kecamatan, name="geo-kecamatan"),
+    path("api/reports/", include("dashboard.report_urls")),
+    path("api/recommendations/", include("dashboard.recommendation_urls")),
+    path("api/activity-logs/", activity_log_list, name="activity-log-list"),
+    path("api/system-logs/", system_logs_view, name="system-logs"),
+
     path("api/", include("data_management.urls")),
 
-    path(
-        "import-wilayah/",
-        import_wilayah_page,
-        name="import-wilayah-page",
-    ),
-
-    path(
-        "api/recommendations/",
-        include("dashboard.recommendation_urls"),
-    ),
+    path("import-wilayah/", import_wilayah_page, name="import-wilayah-page"),
 ]

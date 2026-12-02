@@ -7,6 +7,7 @@ from django.db import transaction
 from django.http import JsonResponse
 from django.views.decorators.csrf import csrf_protect
 from django.views.decorators.http import require_http_methods
+from dashboard.audit import record_activity
 
 from .models import UserProfile
 
@@ -232,6 +233,13 @@ def users_collection(request):
                 jabatan=validated["jabatan"],
             )
 
+        record_activity(
+            request,
+            "menambahkan akun pengguna baru",
+            f"{user.first_name or user.username} ({validated['role']})",
+            "Pengguna",
+        )
+
         return JsonResponse(
             {
                 "detail": "Pengguna berhasil dibuat.",
@@ -284,7 +292,15 @@ def user_detail(request, user_id):
                     status=400,
                 )
 
+        deleted_label = f"{user.first_name or user.username} ({user.email})"
         user.delete()
+
+        record_activity(
+            request,
+            "menghapus akun pengguna",
+            deleted_label,
+            "Pengguna",
+        )
 
         return JsonResponse({
             "detail": "Pengguna berhasil dihapus.",
@@ -366,6 +382,13 @@ def user_detail(request, user_id):
             profile.jabatan = validated["jabatan"]
 
         profile.save()
+
+    record_activity(
+        request,
+        "memperbarui profil/akses pengguna",
+        f"{user.first_name or user.username} ({user.email})",
+        "Pengguna",
+    )
 
     return JsonResponse({
         "detail": "Data pengguna berhasil diperbarui.",

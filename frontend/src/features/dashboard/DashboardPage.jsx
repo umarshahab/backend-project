@@ -14,6 +14,9 @@ import {
   ArrowRight,
   Layers,
   HeartPulse,
+  Lightbulb,
+  CheckCircle2,
+  Share2,
 } from 'lucide-react'
 
 import { useAuthStore } from '@/store/useAuthStore'
@@ -112,8 +115,8 @@ export function DashboardPage() {
               Selamat Datang, {user?.name || 'Admin'}!
             </h1>
             <p className="text-sm text-blue-100/90 leading-relaxed">
-              Dashboard terpadu SI TUAH menyajikan ringkasan serta analisis mendalam terkait tingkat
-              kemiskinan di seluruh wilayah Dumai untuk periode tahun anggaran berjalan.
+              Dashboard terpadu SI TUAH menyajikan ringkasan indikator BANSOS, Pendidikan SD–SMP,
+              Tenaga Kerja, dan Kesehatan di seluruh wilayah Kota Dumai untuk periode tahun berjalan.
             </p>
           </div>
 
@@ -192,25 +195,15 @@ export function DashboardPage() {
             })}
       </div>
 
-      {/* 3.0. Ringkasan Machine Learning */}
-        <div
-          className={cn(
-            'transition-all duration-300',
-            hasEntered ? 'animate-section-slide stagger-4' : 'opacity-0'
-          )}
-        >
-          <MLSummaryCard />
-        </div>
-
-      {/* 3. Baris Grafik Tren & Korelasi */}
+      {/* 3. Baris Grafik Tren & Korelasi (Sesuai Mockup Figma) */}
       <div
         className={cn(
           'grid grid-cols-1 lg:grid-cols-12 gap-6 transition-all duration-300',
           hasEntered ? 'animate-section-slide stagger-4' : 'opacity-0'
         )}
       >
-        {/* Tren Indikator (8 Kolom) */}
-        <div className="lg:col-span-8">
+        {/* Tren Indikator (7 Kolom) */}
+        <div className="lg:col-span-7">
           <Card className="h-full flex flex-col">
             <CardHeader className="flex flex-row items-center justify-between pb-2 border-b border-gray-100">
               <div className="flex items-center gap-2">
@@ -218,10 +211,10 @@ export function DashboardPage() {
                 <CardTitle>Tren Indikator</CardTitle>
               </div>
               <span className="text-[11px] font-medium text-gray-500 bg-gray-100 px-2 py-0.5 rounded">
-                2022 – 2025
+                7 Kecamatan • 2025
               </span>
             </CardHeader>
-            <CardContent className="p-5 flex-1 flex flex-col md:flex-row gap-6">
+            <CardContent className="p-5 flex-1 flex flex-col md:flex-row gap-5">
               {trendQuery.isLoading ? (
                 <div className="flex-1 flex flex-col justify-center space-y-3 py-6">
                   <Skeleton className="h-44 w-full" />
@@ -233,31 +226,41 @@ export function DashboardPage() {
               ) : (
                 <>
                   <div className="flex-1 min-w-0">
-                    <AreaTrendChart data={trendQuery.data} height={260} />
+                    <AreaTrendChart data={trendQuery.data} height={250} />
                   </div>
 
                   {/* Panel Ringkasan Tren (Kanan Grafik) */}
-                  <div className="w-full md:w-56 shrink-0 border-t md:border-t-0 md:border-l border-gray-100 pt-4 md:pt-0 md:pl-5 flex flex-col justify-center space-y-3">
-                    <h4 className="text-xs font-bold text-gray-700 uppercase tracking-wider flex items-center gap-1.5">
+                  <div className="w-full md:w-52 shrink-0 rounded-xl bg-[#f3f6fc] p-3.5 flex flex-col justify-center space-y-2.5 border border-blue-100/70">
+                    <h4 className="text-xs font-bold text-gray-800 flex items-center gap-1.5">
                       <TrendingUp className="w-3.5 h-3.5 text-primary" /> Ringkasan Tren
                     </h4>
-                    <div className="space-y-2.5">
-                      {trendQuery.data?.summary?.map((item, idx) => (
-                        <div
-                          key={idx}
-                          className="p-2 rounded-lg bg-slate-50/80 hover:bg-slate-100/80 transition-colors border border-gray-100"
-                        >
-                          <div className="flex items-center justify-between text-xs">
-                            <span className="font-semibold text-gray-800">{item.name}</span>
-                            {item.direction === 'down' ? (
-                              <TrendingDown className="w-3.5 h-3.5 text-emerald-600" />
-                            ) : (
-                              <TrendingUp className="w-3.5 h-3.5 text-blue-600" />
-                            )}
+                    <div className="space-y-2">
+                      {trendQuery.data?.summary?.map((item, idx) => {
+                        const badgeColors = [
+                          'bg-rose-100 text-rose-600',
+                          'bg-blue-100 text-blue-600',
+                          'bg-emerald-100 text-emerald-600',
+                          'bg-amber-100 text-amber-600',
+                        ][idx % 4]
+                        return (
+                          <div
+                            key={idx}
+                            className="flex items-center gap-2.5 p-2 rounded-lg bg-white/80 border border-white"
+                          >
+                            <span className={`w-7 h-7 rounded-full flex items-center justify-center shrink-0 ${badgeColors}`}>
+                              {item.direction === 'down' ? (
+                                <TrendingDown className="w-3.5 h-3.5" />
+                              ) : (
+                                <TrendingUp className="w-3.5 h-3.5" />
+                              )}
+                            </span>
+                            <div className="min-w-0">
+                              <p className="text-xs font-semibold text-gray-800 truncate">{item.name}</p>
+                              <p className="text-[11px] text-gray-500 truncate">{item.label}</p>
+                            </div>
                           </div>
-                          <p className="text-[11px] text-gray-500 mt-0.5">{item.label}</p>
-                        </div>
-                      ))}
+                        )
+                      })}
                     </div>
                   </div>
                 </>
@@ -266,14 +269,17 @@ export function DashboardPage() {
           </Card>
         </div>
 
-        {/* Correlation / Matriks Korelasi (4 Kolom) */}
-        <div className="lg:col-span-4">
+        {/* Correlation / Matriks Korelasi (5 Kolom — Side-by-side Table + Highlight Box) */}
+        <div className="lg:col-span-5">
           <Card className="h-full flex flex-col">
             <CardHeader className="flex flex-row items-center justify-between pb-2 border-b border-gray-100">
-              <CardTitle>Correlation</CardTitle>
-              <span className="text-[11px] text-gray-400">Analisis Multivariat</span>
+              <div className="flex items-center gap-2">
+                <Share2 className="w-4 h-4 text-primary" />
+                <CardTitle>Correlation</CardTitle>
+              </div>
+              <span className="text-[11px] text-gray-400">Terhadap Rasio Bansos</span>
             </CardHeader>
-            <CardContent className="p-5 flex-1 flex flex-col justify-between space-y-4">
+            <CardContent className="p-5 flex-1">
               {correlationQuery.isLoading ? (
                 <div className="space-y-2">
                   <Skeleton className="h-8 w-full" />
@@ -283,10 +289,10 @@ export function DashboardPage() {
               ) : correlationQuery.isError ? (
                 <ErrorState onRetry={() => correlationQuery.refetch()} />
               ) : (
-                <>
-                  <div className="overflow-hidden rounded-lg border border-gray-100">
+                <div className="grid grid-cols-1 sm:grid-cols-12 gap-3 h-full items-stretch">
+                  <div className="sm:col-span-7 overflow-hidden rounded-lg border border-gray-100">
                     <table className="w-full text-left text-xs">
-                      <thead className="bg-slate-50 text-gray-500 font-semibold border-b border-gray-100">
+                      <thead className="bg-[#f3f6fc] text-gray-700 font-semibold border-b border-gray-100">
                         <tr>
                           <th className="px-3 py-2">Variabel</th>
                           <th className="px-3 py-2 text-right">Korelasi</th>
@@ -295,9 +301,9 @@ export function DashboardPage() {
                       <tbody className="divide-y divide-gray-50 font-medium">
                         {correlationQuery.data?.matrix?.map((row, idx) => (
                           <tr key={idx} className="hover:bg-slate-50/50">
-                            <td className="px-3 py-2 text-gray-700">{row.variable}</td>
+                            <td className="px-3 py-2.5 text-gray-700">{row.variable}</td>
                             <td
-                              className={`px-3 py-2 text-right font-mono font-semibold ${
+                              className={`px-3 py-2.5 text-right font-mono font-semibold ${
                                 String(row.score).startsWith('+')
                                   ? 'text-rose-600'
                                   : 'text-blue-600'
@@ -311,70 +317,68 @@ export function DashboardPage() {
                     </table>
                   </div>
 
-                  {/* Kartu Korelasi Tertinggi */}
+                  {/* Kartu Korelasi Tertinggi (Sisi Kanan di Dalam Card) */}
                   {correlationQuery.data?.highest && (
-                    <div className="p-3.5 rounded-xl bg-gradient-to-br from-rose-50 to-orange-50/50 border border-rose-100">
-                      <span className="text-[10px] font-bold uppercase tracking-wider text-rose-600">
-                        Korelasi Tertinggi
+                    <div className="sm:col-span-5 p-3.5 rounded-xl bg-[#f3f6fc] border border-blue-100/70 flex flex-col justify-center text-center">
+                      <span className="text-[11px] font-medium text-gray-600">
+                        Korelasi tertinggi
                       </span>
-                      <div className="flex items-center justify-between mt-1 mb-1">
-                        <span className="font-bold text-gray-900 text-sm">
-                          {correlationQuery.data.highest.variable}
-                        </span>
-                        <span className="text-sm font-extrabold text-rose-600 font-mono">
-                          {correlationQuery.data.highest.score}
-                        </span>
-                      </div>
-                      <p className="text-[11px] text-gray-600 leading-relaxed">
+                      <span className="font-bold text-gray-900 text-sm mt-2 leading-tight">
+                        {correlationQuery.data.highest.variable}
+                      </span>
+                      <span className="text-base font-extrabold text-[#cd3537] font-mono mt-1">
+                        {correlationQuery.data.highest.score}
+                      </span>
+                      <p className="text-[11px] text-gray-600 leading-relaxed mt-2">
                         {correlationQuery.data.highest.description}
                       </p>
                     </div>
                   )}
-                </>
+                </div>
               )}
             </CardContent>
           </Card>
         </div>
       </div>
 
-      {/* 4. Top Insight Alert Box */}
+      {/* 4. Top Insight Card (Sesuai Mockup Figma) */}
       {topInsightQuery.isLoading ? (
-        <Skeleton className="h-16 w-full rounded-card" />
+        <Skeleton className="h-24 w-full rounded-card" />
       ) : topInsightQuery.data ? (
-        <div
+        <Card
           className={cn(
-            'p-4 sm:p-5 rounded-2xl bg-gradient-to-r from-blue-50/90 to-amber-50/60 border border-blue-200/80 shadow-sm flex items-start sm:items-center gap-4 transition-all duration-300',
+            'transition-all duration-300',
             hasEntered ? 'animate-section-slide stagger-5' : 'opacity-0'
           )}
         >
-          <div className="w-10 h-10 rounded-xl bg-primary text-white flex items-center justify-center shrink-0 shadow-sm">
-            <AlertTriangle className="w-5 h-5 text-amber-300" />
-          </div>
-          <div className="flex-1">
-            <div className="flex items-center gap-2 mb-0.5">
-              <span className="text-xs font-bold text-primary uppercase tracking-wider">
-                {topInsightQuery.data.title || 'Top Insight'}
-              </span>
-              <span className="w-1.5 h-1.5 rounded-full bg-amber-500 animate-pulse" />
+          <CardHeader className="flex flex-row items-center gap-2 pb-2 border-b border-gray-100">
+            <Lightbulb className="w-4 h-4 text-primary" />
+            <CardTitle>{topInsightQuery.data.title || 'Top Insight'}</CardTitle>
+          </CardHeader>
+          <CardContent className="p-5">
+            <div className="p-4 rounded-xl bg-[#f3f6fc] flex items-start sm:items-center gap-4">
+              <div className="w-11 h-11 rounded-xl bg-primary text-white flex items-center justify-center shrink-0 shadow-sm">
+                <AlertTriangle className="w-5 h-5 text-amber-300" />
+              </div>
+              <p className="text-xs sm:text-sm font-medium text-gray-900 leading-relaxed">
+                {topInsightQuery.data.text}
+              </p>
             </div>
-            <p className="text-xs sm:text-sm font-medium text-gray-800 leading-snug">
-              {topInsightQuery.data.text}
-            </p>
-          </div>
-        </div>
+          </CardContent>
+        </Card>
       ) : null}
 
-      {/* 5. Rekomendasi (3 Kartu Bernomor) */}
-      <div
+      {/* 5. Rekomendasi (3 Kartu Bernomor dalam Card — Sesuai Mockup Figma) */}
+      <Card
         className={cn(
-          'space-y-3 transition-all duration-300',
+          'transition-all duration-300',
           hasEntered ? 'animate-section-slide stagger-5' : 'opacity-0'
         )}
       >
-        <div className="flex items-center justify-between">
+        <CardHeader className="flex flex-row items-center justify-between pb-3 border-b border-gray-100">
           <div className="flex items-center gap-2">
-            <h3 className="text-base font-bold text-gray-900 tracking-tight">Rekomendasi Kebijakan</h3>
-            <span className="text-xs text-gray-400">• Berbasis AI & Analisis Data</span>
+            <CheckCircle2 className="w-4 h-4 text-emerald-600" />
+            <CardTitle>Rekomendasi</CardTitle>
           </div>
           <Link
             to="/rekomendasi"
@@ -383,57 +387,51 @@ export function DashboardPage() {
             <span>Lihat Semua Rekomendasi</span>
             <ArrowRight className="w-3.5 h-3.5" />
           </Link>
-        </div>
-
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-          {recommendationsQuery.isLoading
-            ? Array.from({ length: 3 }).map((_, i) => (
-                <Card key={i} className="p-5">
-                  <Skeleton className="h-6 w-8 mb-3" />
-                  <Skeleton className="h-5 w-3/4 mb-2" />
-                  <Skeleton className="h-12 w-full" />
-                </Card>
-              ))
-            : recommendationsQuery.data?.map((rec, idx) => {
-                const Icon = recIcons[idx % recIcons.length] || Users
-                return (
-                  <Link
-                    key={rec.number || idx}
-                    to="/rekomendasi"
-                    className="group focus:outline-none"
-                  >
-                    <Card
-                      hover
-                      className="p-5 h-full flex flex-col justify-between border-t-2 border-t-primary/70 group-hover:border-primary transition-all duration-200"
+        </CardHeader>
+        <CardContent className="p-5">
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+            {recommendationsQuery.isLoading
+              ? Array.from({ length: 3 }).map((_, i) => (
+                  <div key={i} className="p-4 rounded-xl bg-[#f3f6fc]">
+                    <Skeleton className="h-6 w-8 mb-3" />
+                    <Skeleton className="h-5 w-3/4 mb-2" />
+                    <Skeleton className="h-12 w-full" />
+                  </div>
+                ))
+              : recommendationsQuery.data?.map((rec, idx) => {
+                  const Icon = recIcons[idx % recIcons.length] || Users
+                  return (
+                    <Link
+                      key={rec.number || idx}
+                      to="/rekomendasi"
+                      className="group focus:outline-none"
                     >
-                      <div>
-                        <div className="flex items-center justify-between mb-3">
-                          <span className="w-7 h-7 rounded-full bg-blue-50 text-primary text-xs font-bold flex items-center justify-center border border-blue-200/60">
-                            {rec.number || idx + 1}
-                          </span>
-                          <div className="w-8 h-8 rounded-lg bg-blue-50 text-primary flex items-center justify-center group-hover:bg-primary group-hover:text-white transition-colors">
-                            <Icon className="w-4 h-4" />
+                      <div className="p-5 h-full rounded-xl bg-[#f3f6fc] hover:bg-blue-50/90 border border-blue-100/60 flex flex-col justify-between transition-all duration-200">
+                        <div>
+                          <div className="flex items-center gap-3 mb-3">
+                            <span className="w-7 h-7 rounded-full bg-white text-gray-900 text-xs font-bold flex items-center justify-center shadow-2xs">
+                              {rec.number || idx + 1}
+                            </span>
+                            <div className="w-8 h-8 rounded-lg bg-white text-primary flex items-center justify-center group-hover:bg-primary group-hover:text-white transition-colors">
+                              <Icon className="w-4 h-4" />
+                            </div>
                           </div>
+                          <h4 className="text-sm font-semibold text-gray-900 group-hover:text-primary transition-colors leading-snug">
+                            {rec.title}
+                          </h4>
+                          <p className="text-xs text-gray-600 mt-2 leading-relaxed">
+                            {rec.description}
+                          </p>
                         </div>
-                        <h4 className="text-sm font-semibold text-gray-900 group-hover:text-primary transition-colors leading-snug">
-                          {rec.title}
-                        </h4>
-                        <p className="text-xs text-gray-500 mt-2 leading-relaxed line-clamp-3">
-                          {rec.description}
-                        </p>
                       </div>
-                      <div className="pt-4 mt-2 border-t border-gray-100 flex items-center justify-between text-[11px] font-semibold text-primary">
-                        <span>Detail Implementasi</span>
-                        <ArrowRight className="w-3.5 h-3.5 transform group-hover:translate-x-1 transition-transform" />
-                      </div>
-                    </Card>
-                  </Link>
-                )
-              })}
-        </div>
-      </div>
+                    </Link>
+                  )
+                })}
+          </div>
+        </CardContent>
+      </Card>
 
-      {/* 6. Peta Sebaran Tingkat Kemiskinan Leaflet Choropleth */}
+      {/* 6. Peta Wilayah Sebaran Kerentanan & Prioritas (WSM) — Side-by-Side Sesuai Mockup Figma */}
       <Card
         className={cn(
           'overflow-hidden transition-all duration-300',
@@ -442,14 +440,16 @@ export function DashboardPage() {
       >
         <CardHeader className="flex flex-col sm:flex-row sm:items-center justify-between pb-3 border-b border-gray-100 gap-3">
           <div>
-            <CardTitle className="text-base sm:text-lg">Peta Sebaran Tingkat Kemiskinan</CardTitle>
+            <CardTitle className="text-base sm:text-lg">
+              Peta Wilayah Prioritas & Kerentanan Sosial
+            </CardTitle>
             <p className="text-xs text-gray-500 mt-0.5">
-              Peta spasial choropleth 7 kecamatan Kota Dumai dengan indikator prioritas intervensi
+              Peta choropleth 7 kecamatan Kota Dumai berdasarkan skor Weighted Sum Model (WSM)
             </p>
           </div>
 
           <div className="flex items-center gap-3">
-            <span className="text-xs font-medium text-gray-600">Tahun Anggaran:</span>
+            <span className="text-xs font-medium text-gray-600">Periode:</span>
             <select
               value={selectedYear}
               onChange={(e) => setSelectedYear(e.target.value)}
@@ -458,52 +458,53 @@ export function DashboardPage() {
               <option value="2025">2025 (Terbaru)</option>
               <option value="2024">2024</option>
               <option value="2023">2023</option>
-              <option value="2022">2022</option>
-              <option value="2021">2021</option>
             </select>
           </div>
         </CardHeader>
 
         <CardContent className="p-4 sm:p-6">
-          <div className="relative">
-            {mapDataQuery.isLoading || geoQuery.isLoading ? (
-              <div className="h-[480px] w-full flex flex-col items-center justify-center bg-slate-50 rounded-xl space-y-3">
-                <div className="w-10 h-10 border-4 border-primary border-t-transparent rounded-full animate-spin" />
-                <p className="text-xs text-gray-500 font-medium">Memuat peta spasial Kota Dumai...</p>
-              </div>
-            ) : mapDataQuery.isError || geoQuery.isError ? (
-              <div className="h-[480px] flex items-center justify-center">
-                <ErrorState
-                  message="Gagal memuat batas wilayah atau data spasial kemiskinan."
-                  onRetry={() => {
-                    geoQuery.refetch()
-                    mapDataQuery.refetch()
-                  }}
-                />
-              </div>
-            ) : (
-              <div className="relative">
+          {mapDataQuery.isLoading || geoQuery.isLoading ? (
+            <div className="h-[460px] w-full flex flex-col items-center justify-center bg-slate-50 rounded-xl space-y-3">
+              <div className="w-10 h-10 border-4 border-primary border-t-transparent rounded-full animate-spin" />
+              <p className="text-xs text-gray-500 font-medium">Memuat peta wilayah Kota Dumai...</p>
+            </div>
+          ) : mapDataQuery.isError || geoQuery.isError ? (
+            <div className="h-[460px] flex items-center justify-center">
+              <ErrorState
+                message="Gagal memuat batas wilayah atau data spasial Kota Dumai."
+                onRetry={() => {
+                  geoQuery.refetch()
+                  mapDataQuery.refetch()
+                }}
+              />
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-center">
+              <div className="lg:col-span-8">
                 <MapChoropleth
                   geojson={geoQuery.data}
                   wilayahData={mapDataQuery.data?.wilayah || []}
                   selectedYear={selectedYear}
-                  height="480px"
+                  height="440px"
                 />
-
-                {/* Floating Map Legend Overlay in Bottom Right */}
-                <div className="absolute bottom-4 right-4 z-20 hidden sm:block">
-                  <MapLegend wilayahList={mapDataQuery.data?.wilayah || []} />
-                </div>
               </div>
-            )}
-          </div>
-
-          {/* Mobile Legend (Shown below map on smaller screens) */}
-          <div className="mt-4 sm:hidden">
-            <MapLegend wilayahList={mapDataQuery.data?.wilayah || []} />
-          </div>
+              <div className="lg:col-span-4">
+                <MapLegend wilayahList={mapDataQuery.data?.wilayah || []} />
+              </div>
+            </div>
+          )}
         </CardContent>
       </Card>
+
+      {/* 7. Ringkasan Model AI (K-Means Satu-satunya AI) */}
+      <div
+        className={cn(
+          'transition-all duration-300',
+          hasEntered ? 'animate-section-slide stagger-4' : 'opacity-0'
+        )}
+      >
+        <MLSummaryCard />
+      </div>
     </div>
   )
 }

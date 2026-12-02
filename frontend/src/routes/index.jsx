@@ -1,4 +1,4 @@
-import React from 'react'
+import React, { Suspense, lazy } from 'react'
 import {
   BrowserRouter,
   HashRouter,
@@ -11,23 +11,55 @@ import { AppLayout } from '@/components/layout/AppLayout'
 import { ProtectedRoute } from './ProtectedRoute'
 import { LoginPage } from '@/features/auth/LoginPage'
 import { AccessDeniedPage } from './AccessDeniedPage'
-
-// Feature pages
-import { DashboardPage } from '@/features/dashboard/DashboardPage'
-import { DataProcessingPage } from '@/features/data-processing/DataProcessingPage'
-import { CategoriesPage } from '@/features/categories/CategoriesPage'
-import { AnalysisPage } from '@/features/analysis/AnalysisPage'
-import { DataTablePage } from '@/features/data-table/DataTablePage'
-import { InsightPage } from '@/features/insight/InsightPage'
-import { RecommendationsPage } from '@/features/recommendations/RecommendationsPage'
-import { ReportsPage } from '@/features/reports/ReportsPage'
-import { ActivityPage } from '@/features/activity/ActivityPage'
-
-// Admin pages
-import { UsersPage } from '@/features/admin/UsersPage'
-import { SystemLogsPage } from '@/features/admin/SystemLogsPage'
-import { SettingsPage } from '@/features/admin/SettingsPage'
 import { SplashScreen } from '@/components/ui/SplashScreen'
+
+// Lazy-loaded feature pages (route-level code splitting)
+const DashboardPage = lazy(() =>
+  import('@/features/dashboard/DashboardPage').then((m) => ({ default: m.DashboardPage }))
+)
+const DataProcessingPage = lazy(() =>
+  import('@/features/data-processing/DataProcessingPage').then((m) => ({ default: m.DataProcessingPage }))
+)
+const CategoriesPage = lazy(() =>
+  import('@/features/categories/CategoriesPage').then((m) => ({ default: m.CategoriesPage }))
+)
+const AnalysisPage = lazy(() =>
+  import('@/features/analysis/AnalysisPage').then((m) => ({ default: m.AnalysisPage }))
+)
+const DataTablePage = lazy(() =>
+  import('@/features/data-table/DataTablePage').then((m) => ({ default: m.DataTablePage }))
+)
+const InsightPage = lazy(() =>
+  import('@/features/insight/InsightPage').then((m) => ({ default: m.InsightPage }))
+)
+const RecommendationsPage = lazy(() =>
+  import('@/features/recommendations/RecommendationsPage').then((m) => ({ default: m.RecommendationsPage }))
+)
+const ReportsPage = lazy(() =>
+  import('@/features/reports/ReportsPage').then((m) => ({ default: m.ReportsPage }))
+)
+const ActivityPage = lazy(() =>
+  import('@/features/activity/ActivityPage').then((m) => ({ default: m.ActivityPage }))
+)
+
+// Lazy-loaded admin pages
+const UsersPage = lazy(() =>
+  import('@/features/admin/UsersPage').then((m) => ({ default: m.UsersPage }))
+)
+const SystemLogsPage = lazy(() =>
+  import('@/features/admin/SystemLogsPage').then((m) => ({ default: m.SystemLogsPage }))
+)
+const SettingsPage = lazy(() =>
+  import('@/features/admin/SettingsPage').then((m) => ({ default: m.SettingsPage }))
+)
+
+function RouteFallback() {
+  return (
+    <div className="flex items-center justify-center py-20 text-xs text-gray-500">
+      Memuat halaman...
+    </div>
+  )
+}
 
 const routerMode = import.meta.env.VITE_ROUTER_MODE || 'browser'
 const RouterComponent = routerMode === 'hash' ? HashRouter : BrowserRouter
@@ -35,80 +67,82 @@ const RouterComponent = routerMode === 'hash' ? HashRouter : BrowserRouter
 export function AppRoutes() {
   return (
     <>
-      <SplashScreen minDisplayTime={750} />
+      <SplashScreen minDisplayTime={120} />
       <RouterComponent>
-      <Routes>
-        {/* Public Routes */}
-        <Route path="/login" element={<LoginPage />} />
-        <Route path="/akses-ditolak" element={<AccessDeniedPage />} />
+        <Suspense fallback={<RouteFallback />}>
+          <Routes>
+            {/* Public Routes */}
+            <Route path="/login" element={<LoginPage />} />
+            <Route path="/akses-ditolak" element={<AccessDeniedPage />} />
 
-        {/* Protected Application Routes wrapped in AppLayout */}
-        <Route element={<ProtectedRoute><AppLayout /></ProtectedRoute>}>
-          {/* Semua Role */}
-          <Route path="/" element={<DashboardPage />} />
-          <Route path="/data-table" element={<DataTablePage />} />
-          <Route path="/insight" element={<InsightPage />} />
-          <Route path="/rekomendasi" element={<RecommendationsPage />} />
-          <Route path="/laporan" element={<ReportsPage />} />
-          <Route path="/riwayat" element={<ActivityPage />} />
+            {/* Protected Application Routes wrapped in AppLayout */}
+            <Route element={<ProtectedRoute><AppLayout /></ProtectedRoute>}>
+              {/* Semua Role */}
+              <Route path="/" element={<DashboardPage />} />
+              <Route path="/data-table" element={<DataTablePage />} />
+              <Route path="/insight" element={<InsightPage />} />
+              <Route path="/rekomendasi" element={<RecommendationsPage />} />
+              <Route path="/laporan" element={<ReportsPage />} />
+              <Route path="/riwayat" element={<ActivityPage />} />
 
-          {/* Admin & Operator Only */}
-          <Route
-            path="/pengolahan-data"
-            element={
-              <ProtectedRoute allowedRoles={['admin', 'operator']}>
-                <DataProcessingPage />
-              </ProtectedRoute>
-            }
-          />
-          <Route
-            path="/kategori"
-            element={
-              <ProtectedRoute allowedRoles={['admin', 'operator']}>
-                <CategoriesPage />
-              </ProtectedRoute>
-            }
-          />
-          <Route
-            path="/analisis-data"
-            element={
-              <ProtectedRoute allowedRoles={['admin', 'operator']}>
-                <AnalysisPage />
-              </ProtectedRoute>
-            }
-          />
+              {/* Admin & Operator Only */}
+              <Route
+                path="/pengolahan-data"
+                element={
+                  <ProtectedRoute allowedRoles={['admin', 'operator']}>
+                    <DataProcessingPage />
+                  </ProtectedRoute>
+                }
+              />
+              <Route
+                path="/kategori"
+                element={
+                  <ProtectedRoute allowedRoles={['admin', 'operator']}>
+                    <CategoriesPage />
+                  </ProtectedRoute>
+                }
+              />
+              <Route
+                path="/analisis-data"
+                element={
+                  <ProtectedRoute allowedRoles={['admin', 'operator']}>
+                    <AnalysisPage />
+                  </ProtectedRoute>
+                }
+              />
 
-          {/* Admin Only */}
-          <Route
-            path="/pengguna"
-            element={
-              <ProtectedRoute allowedRoles={['admin']}>
-                <UsersPage />
-              </ProtectedRoute>
-            }
-          />
-          <Route
-            path="/log-sistem"
-            element={
-              <ProtectedRoute allowedRoles={['admin']}>
-                <SystemLogsPage />
-              </ProtectedRoute>
-            }
-          />
-          <Route
-            path="/pengaturan"
-            element={
-              <ProtectedRoute allowedRoles={['admin']}>
-                <SettingsPage />
-              </ProtectedRoute>
-            }
-          />
-        </Route>
+              {/* Admin Only */}
+              <Route
+                path="/pengguna"
+                element={
+                  <ProtectedRoute allowedRoles={['admin']}>
+                    <UsersPage />
+                  </ProtectedRoute>
+                }
+              />
+              <Route
+                path="/log-sistem"
+                element={
+                  <ProtectedRoute allowedRoles={['admin']}>
+                    <SystemLogsPage />
+                  </ProtectedRoute>
+                }
+              />
+              <Route
+                path="/pengaturan"
+                element={
+                  <ProtectedRoute allowedRoles={['admin']}>
+                    <SettingsPage />
+                  </ProtectedRoute>
+                }
+              />
+            </Route>
 
-        {/* Catch-all redirect to / */}
-        <Route path="*" element={<Navigate to="/" replace />} />
-      </Routes>
-    </RouterComponent>
+            {/* Catch-all redirect to / */}
+            <Route path="*" element={<Navigate to="/" replace />} />
+          </Routes>
+        </Suspense>
+      </RouterComponent>
     </>
   )
 }

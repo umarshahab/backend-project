@@ -1,5 +1,0 @@
-
-kode_wilayah,nama_wilayah,tingkat_wilayah,kode_induk
-KOTA001,Dumai,KOTA,
-KEC001,Kecamatan Contoh,KECAMATAN,KOTA001
-KEL001,Kelurahan Contoh,KELURAHAN,KEC001

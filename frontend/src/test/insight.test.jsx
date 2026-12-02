@@ -21,7 +21,7 @@ vi.mock('react-chartjs-2', async () => {
   }
 })
 
-describe('InsightPage (Terintegrasi Model & Database)', () => {
+describe('InsightPage (Mockup Figma + Model & Database)', () => {
   let queryClient
 
   beforeEach(() => {
@@ -43,7 +43,7 @@ describe('InsightPage (Terintegrasi Model & Database)', () => {
     }
   })
 
-  it('renders header, filters, and 4 real KPI cards from backend payload', async () => {
+  it('renders header, filters, and 2 highlight cards from backend payload', async () => {
     render(
       <QueryClientProvider client={queryClient}>
         <MemoryRouter>
@@ -52,20 +52,18 @@ describe('InsightPage (Terintegrasi Model & Database)', () => {
       </QueryClientProvider>
     )
 
-    expect(screen.getByText('Analisis Laporan & Insight Sektoral')).toBeInTheDocument()
+    expect(screen.getByText('Analisis Laporan & Insight')).toBeInTheDocument()
     expect(screen.getByText('Semua Role')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: /Ekspor Insight/i })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: /Segarkan/i })).toBeInTheDocument()
 
     await waitFor(() => {
-      expect(screen.getByText(/Distribusi Klaster K-Means/i)).toBeInTheDocument()
-      expect(screen.getByText(/Kelurahan Outlier \(IQR & MAD\)/i)).toBeInTheDocument()
-      expect(screen.getByText(/Kerusakan Ruang Kelas SD/i)).toBeInTheDocument()
-      expect(screen.getByText(/Pertumbuhan Penduduk/i)).toBeInTheDocument()
+      expect(screen.getByText(/Fokus Klaster & Prioritas Wilayah/i)).toBeInTheDocument()
+      expect(screen.getByText(/Rasio Tenaga Kerja & Pendidikan SD–SMP/i)).toBeInTheDocument()
     })
   })
 
-  it('renders synthesis narrative card and handles send to recommendations', async () => {
+  it('renders takeaways card and handles send to recommendations', async () => {
     render(
       <QueryClientProvider client={queryClient}>
         <MemoryRouter>
@@ -75,25 +73,20 @@ describe('InsightPage (Terintegrasi Model & Database)', () => {
     )
 
     await waitFor(() => {
-      expect(
-        screen.getByText(/Sintesis Analitik Model & Database Sektoral/i)
-      ).toBeInTheDocument()
+      expect(screen.getByText(/Kesimpulan & Rekomendasi Utama/i)).toBeInTheDocument()
       expect(
         screen.getByRole('button', { name: /Kirim Temuan ke Rekomendasi/i })
       ).toBeEnabled()
     })
 
-    const sendButton = screen.getByRole('button', { name: /Kirim Temuan ke Rekomendasi/i })
-    fireEvent.click(sendButton)
+    fireEvent.click(screen.getByRole('button', { name: /Kirim Temuan ke Rekomendasi/i }))
 
     await waitFor(() => {
-      expect(
-        screen.getByText(/Tersimpan di Rekomendasi/i)
-      ).toBeInTheDocument()
+      expect(screen.getByText(/Tersimpan di Rekomendasi/i)).toBeInTheDocument()
     })
   })
 
-  it('renders cluster comparison chart, sector breakdown, and kelurahan table', async () => {
+  it('renders trend summary and expands detailed 36 kelurahan view on click', async () => {
     render(
       <QueryClientProvider client={queryClient}>
         <MemoryRouter>
@@ -104,14 +97,16 @@ describe('InsightPage (Terintegrasi Model & Database)', () => {
 
     await waitFor(() => {
       expect(
-        screen.getByText(/Komparasi Indikator Model K-Means & Gap Pendidikan SD/i)
+        screen.getByText(/Ringkasan Tren & Indikator Utama Kota Dumai/i)
       ).toBeInTheDocument()
-      expect(
-        screen.getByText(/Temuan Kunci Sektoral & OPD Penanggung Jawab/i)
-      ).toBeInTheDocument()
-      expect(
-        screen.getByText(/Profil Kelurahan Hasil Klastering & Deteksi Outlier/i)
-      ).toBeInTheDocument()
+    })
+
+    const toggleButton = screen.getByRole('button', {
+      name: /Lihat Rincian Sektor & 36 Kelurahan/i,
+    })
+    fireEvent.click(toggleButton)
+
+    await waitFor(() => {
       expect(screen.getByText('PURNAMA')).toBeInTheDocument()
     })
   })
@@ -126,11 +121,10 @@ describe('InsightPage (Terintegrasi Model & Database)', () => {
     )
 
     await waitFor(() => {
-      expect(screen.getByText(/C1: 11 \| C2: 25/i)).toBeInTheDocument()
+      expect(screen.getByText(/Fokus Klaster & Prioritas Wilayah/i)).toBeInTheDocument()
     })
 
-    const refreshButton = screen.getByRole('button', { name: /Segarkan/i })
-    fireEvent.click(refreshButton)
+    fireEvent.click(screen.getByRole('button', { name: /Segarkan/i }))
 
     await waitFor(() => {
       expect(screen.getByText(/Menyegarkan\.\.\./i)).toBeInTheDocument()

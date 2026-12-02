@@ -22,7 +22,6 @@ import { PageHeader } from '@/components/ui/PageHeader'
 import { StatCard, StatGrid } from '@/components/ui/StatCard'
 import { useUIStore } from '@/store/useUIStore'
 import { activityApi } from '@/api/activity'
-import { MOCK_ACTIVITY_LOGS } from '@/mocks/mockData'
 import { INSTITUTION, APP } from '@/config/institution'
 import { cn } from '@/utils/cn'
 
@@ -37,11 +36,12 @@ export function ActivityPage() {
   const { data: logsData, refetch, isLoading } = useQuery({
     queryKey: ['activity-logs'],
     queryFn: () => activityApi.getLogs(),
-    initialData: { results: MOCK_ACTIVITY_LOGS },
+    staleTime: 0,
   })
 
   const logsList =
-    (Array.isArray(logsData) ? logsData : logsData?.results) || MOCK_ACTIVITY_LOGS
+    (Array.isArray(logsData) ? logsData : logsData?.results) || []
+  const auditSummary = logsData?.summary || {}
 
   // Refresh handler
   const handleRefresh = async () => {
@@ -176,7 +176,7 @@ WAKTU     | PENGGUNA         | MODUL           | AKSI & TARGET
       <StatGrid cols={4}>
         <StatCard
           title="Total Aktivitas"
-          value={logsList.length + 138}
+          value={auditSummary.total ?? logsList.length}
           hint="Audit Trail SPBE"
           badgeText="Terekam"
           badgeVariant="success"
@@ -185,7 +185,10 @@ WAKTU     | PENGGUNA         | MODUL           | AKSI & TARGET
         />
         <StatCard
           title="Modifikasi Data"
-          value={68}
+          value={
+            auditSummary.data_modifications ??
+            logsList.filter((l) => l.module === 'Pengolahan Data').length
+          }
           hint="Berkas Sektoral & SIDATIN"
           badgeText="Sinkron"
           badgeVariant="info"
@@ -194,7 +197,10 @@ WAKTU     | PENGGUNA         | MODUL           | AKSI & TARGET
         />
         <StatCard
           title="Kebijakan Diterapkan"
-          value={18}
+          value={
+            auditSummary.policies_applied ??
+            logsList.filter((l) => l.module === 'Rekomendasi').length
+          }
           hint="Instruksi Tindak Lanjut"
           badgeText="Eksekutif"
           badgeVariant="warning"
@@ -203,7 +209,7 @@ WAKTU     | PENGGUNA         | MODUL           | AKSI & TARGET
         />
         <StatCard
           title="Pengguna Aktif"
-          value="6 Akun"
+          value={`${auditSummary.active_users ?? new Set(logsList.map((l) => l.user)).size} Akun`}
           hint="Admin, Operator & OPD"
           badgeText="Terdaftar"
           badgeVariant="neutral"

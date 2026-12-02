@@ -43,9 +43,20 @@ export function ReportsPage() {
   const { data: reportsData, isLoading } = useQuery({
     queryKey: ['reports'],
     queryFn: () => reportsApi.getAll(),
+    staleTime: 0,
   })
 
   const reportsList = reportsData?.results || []
+  const reportSummary = reportsData?.summary
+  const computedPdfPct = reportsList.length
+    ? `${Math.round(
+        (reportsList.filter((r) => String(r.format).toUpperCase() === 'PDF').length /
+          reportsList.length) *
+          100
+      )}%`
+    : '0%'
+  const topSectorLabel = reportSummary?.top_sector || reportsList[0]?.category || 'Kemiskinan'
+  const topSectorCount = reportSummary?.top_sector_count ?? reportsList.length
 
   // Create report mutation
   const createMutation = useMutation({
@@ -83,7 +94,42 @@ export function ReportsPage() {
   }
 
   // Handle Download file
-  const handleDownload = (report) => {
+  const handleDownload = async (report) => {
+    const ext = report.format === 'Excel' ? 'csv' : report.format === 'Word' ? 'doc' : 'txt'
+    const filename = `${(report.title || 'laporan').replace(/\s+/g, '_')}.${ext}`
+
+    try {
+      const blob = await reportsApi.downloadReport(report.id, report.format)
+      const url = window.URL.createObjectURL(blob)
+      const link = document.createElement('a')
+      link.href = url
+      link.download = filename
+      document.body.appendChild(link)
+      link.click()
+      link.remove()
+      window.URL.revokeObjectURL(url)
+      queryClient.invalidateQueries({ queryKey: ['activity-logs'] })
+
+      addToast({
+        type: 'success',
+        title: 'Unduhan Berhasil',
+        message: `Berkas "${report.title}" berhasil diunduh ke perangkat Anda.`,
+      })
+      return
+    } catch {
+      // Fallback bila backend download tidak tersedia (misalnya saat pengujian mock)
+    }
+
+    const highlights = report.executive_summary?.highlights || [
+      'Dumai Barat : Konsentrasi kerentanan sosial dan sarana pendidikan terpantau.',
+      'Dumai Timur : Disparitas ketenagakerjaan dan kebutuhan penguatan layanan.',
+      'Sungai Sembilan & Medang Kampai : Prioritas verifikasi sarana prasarana.',
+    ]
+    const recs = report.executive_summary?.recommendations || [
+      'Melakukan pemutakhiran data sektoral berkala melalui portal SI TUAH & SIDATIN.',
+      'Mengarahkan intervensi program prioritas berdasarkan peringkat wilayah.',
+    ]
+
     const content = `
 ================================================================================
 ${INSTITUTION.government.toUpperCase()}
@@ -104,20 +150,12 @@ Status Validasi: RESMI (Tersertifikasi Digital BSrE)
 --------------------------------------------------------------------------------
 1. RINGKASAN EKSEKUTIF
 --------------------------------------------------------------------------------
-Berdasarkan agregasi indikator sektoral Pemerintah Kota Dumai, dokumen ini menyajikan
-evaluasi capaian target RPJMD dan pemetaan tantangan spasial antar-wilayah kecamatan.
-
-Analisis Klaster Prioritas:
-- Dumai Barat : Tingkat kemiskinan 13,6% (Butuh prioritas intervensi padat karya)
-- Dumai Timur : Disparitas ketenagakerjaan maritim (Target program pelatihan vokasi)
-- Sungai Sembilan & Medang Kampai : Akselerasi konektivitas infrastruktur air bersih
+${highlights.map((h) => `- ${h}`).join('\n')}
 
 --------------------------------------------------------------------------------
 2. REKOMENDASI KEBIJAKAN TERPADU
 --------------------------------------------------------------------------------
-1. Melakukan penguatan validasi DTKS melalui bridging data berkala SIDATIN Bappeda.
-2. Mengalokasikan 45% stimulus ekonomi mikro ke wilayah kantong kemiskinan pesisir.
-3. Mengembangkan kemitraan strategis dengan industri pelabuhan terpadu Kota Dumai.
+${recs.map((r, i) => `${i + 1}. ${r}`).join('\n')}
 
 --------------------------------------------------------------------------------
 PENGESAHAN ELEKTRONIK
@@ -130,12 +168,11 @@ NIP. ${INSTITUTION.head.nip}
 Dokumen ini sah dan berkekuatan hukum sesuai UU ITE dan regulasi SPBE Pemerintah Kota Dumai.
 `
 
-    const ext = report.format === 'Excel' ? 'csv' : report.format === 'Word' ? 'doc' : 'txt'
     const blob = new Blob([content], { type: 'text/plain;charset=utf-8' })
     const url = window.URL.createObjectURL(blob)
     const link = document.createElement('a')
     link.href = url
-    link.download = `${report.title.replace(/\s+/g, '_')}.${ext}`
+    link.download = filename
     document.body.appendChild(link)
     link.click()
     link.remove()
@@ -178,7 +215,7 @@ Dokumen ini sah dan berkekuatan hukum sesuai UU ITE dan regulasi SPBE Pemerintah
       <StatGrid cols={4}>
         <StatCard
           title="Total Laporan Terbit"
-          value={reportsList.length + 23}
+          value={reportSummary?.total ?? reportsList.length}
           hint="Semua Kategori Sektoral"
           badgeText="Aktif"
           badgeVariant="success"
@@ -187,7 +224,7 @@ Dokumen ini sah dan berkekuatan hukum sesuai UU ITE dan regulasi SPBE Pemerintah
         />
         <StatCard
           title="Format PDF Eksekutif"
-          value="75%"
+          value={reportSummary?.pdf_percent ?? computedPdfPct}
           hint="Ber-Kop Surat Walikota"
           badgeText="Dominan"
           badgeVariant="info"
@@ -196,8 +233,8 @@ Dokumen ini sah dan berkekuatan hukum sesuai UU ITE dan regulasi SPBE Pemerintah
         />
         <StatCard
           title="Sektor Terbanyak"
-          value="Kemiskinan"
-          hint="12 Dokumen Spasial"
+          value={topSectorLabel}
+          hint={`${topSectorCount} Dokumen Spasial`}
           badgeText="Fokus"
           badgeVariant="warning"
           icon={FileSpreadsheet}
@@ -588,12 +625,28 @@ Dokumen ini sah dan berkekuatan hukum sesuai UU ITE dan regulasi SPBE Pemerintah
               {/* Body Text */}
               <div className="space-y-3 pt-2 text-xs font-sans text-gray-700 leading-relaxed text-justify">
                 <p>
-                  Berdasarkan pemantauan longitudinal data sektoral Kota Dumai periode <strong>{previewReport.period}</strong>, dokumen ini merangkum sintesis kuantitatif dan rekomendasi kebijakan intervensi prioritas daerah:
+                  Berdasarkan pemantauan longitudinal data sektoral Kota Dumai periode <strong>{previewReport.period}</strong>{previewReport.region ? ` untuk cakupan ${previewReport.region}` : ''}, dokumen ini merangkum sintesis kuantitatif dan rekomendasi kebijakan intervensi prioritas daerah:
                 </p>
                 <div className="bg-white border border-gray-200 rounded-lg p-3 space-y-1 text-2xs">
-                  <p><strong>1. Konsentrasi Wilayah Kritis:</strong> Dumai Barat (13,6%) & Dumai Timur (11,4%).</p>
-                  <p><strong>2. Tren Kemajuan Tahunan:</strong> Laju penurunan -1,8% YoY (Target RPJMD Terpenuhi).</p>
-                  <p><strong>3. Rekomendasi Taktis AI:</strong> Penyaluran bansos mikro terarah, fasilitasi padat karya kemaritiman, dan integrasi berkala SIDATIN Bappeda.</p>
+                  {(previewReport.executive_summary?.highlights?.length
+                    ? previewReport.executive_summary.highlights
+                    : [
+                        'Konsentrasi Wilayah Kritis: Dumai Barat & Dumai Timur.',
+                        'Pemantauan Indikator Sektoral: Terhubung dengan basis data SI TUAH Kota Dumai.',
+                      ]
+                  ).map((line, i) => (
+                    <p key={i}>
+                      <strong>{i + 1}.</strong> {line}
+                    </p>
+                  ))}
+                  {previewReport.executive_summary?.recommendations?.length > 0 && (
+                    <div className="pt-1 border-t border-gray-100 mt-1 space-y-1">
+                      <p><strong>Rekomendasi Kebijakan Terkait:</strong></p>
+                      {previewReport.executive_summary.recommendations.map((recLine, idx) => (
+                        <p key={idx}>&bull; {recLine}</p>
+                      ))}
+                    </div>
+                  )}
                 </div>
                 <p>
                   Demikian dokumen laporan ini diterbitkan secara sah melalui sistem terintegrasi <strong>{APP.name} {INSTITUTION.agencyShort}</strong> untuk dipergunakan sebagaimana mestinya.

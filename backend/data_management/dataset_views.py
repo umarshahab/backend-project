@@ -14,6 +14,7 @@ from rest_framework.permissions import BasePermission
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from dashboard.audit import record_activity
 from dashboard.recommendation_views import jalankan_generator_rekomendasi
 
 from .data_table_views import DATASETS, FIELD_LABELS
@@ -109,6 +110,21 @@ DATASET_INPUT_SPECS = {
             "laju_pertumbuhan_laki",
             "laju_pertumbuhan_perempuan",
             "laju_pertumbuhan_total",
+        ],
+    },
+    "pekerjaan_penduduk": {
+        "key_fields": ["kode_wilayah", "tahun", "kategori_pekerjaan"],
+        "required_fields": ["kode_wilayah", "tahun", "kategori_pekerjaan"],
+        "text_fields": ["kode_wilayah", "kategori_pekerjaan"],
+        "decimal_fields": [],
+        "wilayah_levels": ["KELURAHAN", "KECAMATAN", "KOTA"],
+        "default_wilayah_level": "KECAMATAN",
+        "manual_fields": [
+            "tahun",
+            "kategori_pekerjaan",
+            "jumlah_laki_laki",
+            "jumlah_perempuan",
+            "jumlah",
         ],
     },
     "imunisasi": {
@@ -311,6 +327,8 @@ def _compute_derived_fields(dataset_key, record):
         record["grand_total"] = sum(parts)
     elif dataset_key == "penduduk_jenis_kelamin" and record.get("jumlah") is None:
         record["jumlah"] = (record.get("laki_laki") or 0) + (record.get("perempuan") or 0)
+    elif dataset_key == "pekerjaan_penduduk" and record.get("jumlah") is None:
+        record["jumlah"] = (record.get("jumlah_laki_laki") or 0) + (record.get("jumlah_perempuan") or 0)
     elif dataset_key == "pertumbuhan_penduduk":
         if record.get("jumlah_202302") is None:
             record["jumlah_202302"] = (
@@ -433,6 +451,14 @@ def _upsert_rows_into_db(dataset_key, rows):
     with transaction.atomic():
         with connection.cursor() as cursor:
             for row in rows:
+                if dataset_key == "pekerjaan_penduduk" and not row.get("nama_wilayah"):
+                    cursor.execute(
+                        'SELECT nama_wilayah FROM public."wilayah" WHERE kode_wilayah = %s LIMIT 1',
+                        [row["kode_wilayah"]],
+                    )
+                    w_row = cursor.fetchone()
+                    row = {**row, "nama_wilayah": w_row[0] if w_row else row["kode_wilayah"]}
+
                 if dataset_key == "kerusakan_sarana_pendidikan":
                     npsn = row["npsn"]
                     cursor.execute(
@@ -752,6 +778,13 @@ class DatasetUploadAPIView(APIView):
             parsed_rows_json=parsed_rows,
         )
 
+        record_activity(
+            request,
+            "mengunggah berkas dataset baru",
+            upload_obj.name,
+            "Pengolahan Data",
+        )
+
         return Response(_serialize_upload(upload_obj), status=status.HTTP_201_CREATED)
 
 
@@ -827,6 +860,13 @@ class DatasetManualInputAPIView(APIView):
                 "note": f"Data manual tersimpan ke tabel {dataset_config['label']} dan seluruh modul analitik telah diperbarui.",
             },
             parsed_rows_json=[normalized],
+        )
+
+        record_activity(
+            request,
+            "menginput data sektoral secara manual",
+            upload_obj.name,
+            "Pengolahan Data",
         )
 
         return Response(
@@ -906,6 +946,13 @@ class DatasetProcessAPIView(APIView):
 
         rec_summary = _sync_downstream_pipeline()
 
+        record_activity(
+            request,
+            "memproses dataset ke database dan analisis",
+            f"{upload_obj.name} ({saved_count} baris)",
+            "Pengolahan Data",
+        )
+
         return Response({
             "success": True,
             "message": "Data berhasil disimpan ke database dan disinkronkan ke seluruh modul.",
@@ -927,7 +974,14 @@ class DatasetDeleteAPIView(APIView):
                 {"detail": "Berkas dataset tidak ditemukan."},
                 status=status.HTTP_404_NOT_FOUND,
             )
+        deleted_name = upload_obj.name
         upload_obj.delete()
+        record_activity(
+            request,
+            "menghapus berkas dataset dari antrean",
+            deleted_name,
+            "Pengolahan Data",
+        )
         return Response({"success": True, "detail": "Berkas berhasil dihapus."})
 
 
@@ -937,6 +991,12 @@ class DatasetSyncSidatinAPIView(APIView):
 
     def post(self, request):
         rec_summary = _sync_downstream_pipeline()
+        record_activity(
+            request,
+            "menyinkronkan data sektoral SIDATIN & model analisis",
+            f"{rec_summary.get('jumlah_rekomendasi', 0)} rekomendasi",
+            "Pengolahan Data",
+        )
         return Response({
             "success": True,
             "syncedRecords": rec_summary.get("jumlah_rekomendasi", 0),

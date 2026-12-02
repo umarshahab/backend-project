@@ -1,5 +1,8 @@
+import logging
+
 import pandas as pd
 
+from django.core.cache import cache
 from django.db import transaction
 from django.db.models import Count, Q
 from django.utils import timezone
@@ -9,6 +12,7 @@ from rest_framework.decorators import api_view, permission_classes
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 
+from .audit import record_activity
 from .models import Recommendation
 from .serializers import RecommendationSerializer
 
@@ -112,6 +116,14 @@ def validasi_wilayah_kecamatan(df):
     return kecamatan
 
 
+logger = logging.getLogger(__name__)
+REC_CACHE_KEY = "recommendations:list_base"
+
+
+def _invalidate_recommendation_cache():
+    cache.delete(REC_CACHE_KEY)
+
+
 def get_recommendation_summary(queryset):
     return queryset.aggregate(
         total=Count("id"),
@@ -131,51 +143,49 @@ def get_recommendation_summary(queryset):
 def recommendation_list_create(request):
 
     if request.method == "GET":
-
-        queryset = Recommendation.objects.exclude(
-            sumber_analisis="KMEANS_D_RESIDUAL_K2"
-        )
-
-        search = request.query_params.get("q")
-
-        if search:
-            queryset = queryset.filter(
-                Q(judul__icontains=search)
-                | Q(deskripsi__icontains=search)
-                | Q(lokasi__icontains=search)
-                | Q(sektor__icontains=search)
+        base = cache.get(REC_CACHE_KEY)
+        if base is None:
+            queryset = Recommendation.objects.exclude(
+                sumber_analisis="KMEANS_D_RESIDUAL_K2"
             )
+            items = list(queryset)
+            serialized = RecommendationSerializer(items, many=True).data
+            base = serialized
+            cache.set(REC_CACHE_KEY, base, timeout=120)
 
-        prioritas = request.query_params.get("prioritas")
+        search = (request.query_params.get("q") or "").strip().lower()
+        prioritas = (request.query_params.get("prioritas") or "").strip().lower()
+        kategori = (request.query_params.get("kategori") or "").strip().lower()
+        status_filter = (request.query_params.get("status") or "").strip().lower()
 
-        if prioritas:
-            queryset = queryset.filter(
-                prioritas__iexact=prioritas
+        filtered = [
+            item
+            for item in base
+            if (
+                not search
+                or search in (item.get("judul") or "").lower()
+                or search in (item.get("deskripsi") or "").lower()
+                or search in (item.get("lokasi") or "").lower()
+                or search in (item.get("sektor") or "").lower()
             )
+            and (not prioritas or (item.get("prioritas") or "").lower() == prioritas)
+            and (not kategori or (item.get("kategori") or "").lower() == kategori)
+            and (not status_filter or (item.get("status") or "").lower() == status_filter)
+        ]
 
-        kategori = request.query_params.get("kategori")
-
-        if kategori:
-            queryset = queryset.filter(
-                kategori__iexact=kategori
-            )
-
-        status_filter = request.query_params.get("status")
-
-        if status_filter:
-            queryset = queryset.filter(
-                status=status_filter
-            )
-
-        summary = get_recommendation_summary(queryset)
-
-        serializer = RecommendationSerializer(
-            queryset,
-            many=True,
-        )
+        summary = {
+            "total": len(filtered),
+            "tinggi": sum(1 for i in filtered if i.get("prioritas") == "Tinggi"),
+            "sedang": sum(1 for i in filtered if i.get("prioritas") == "Sedang"),
+            "rendah": sum(1 for i in filtered if i.get("prioritas") == "Rendah"),
+            "diterapkan": sum(1 for i in filtered if i.get("status") == "diterapkan"),
+            "tersimpan": sum(1 for i in filtered if i.get("status") == "tersimpan"),
+            "diabaikan": sum(1 for i in filtered if i.get("status") == "diabaikan"),
+            "baru": sum(1 for i in filtered if i.get("status") == "baru"),
+        }
 
         return Response({
-            "results": serializer.data,
+            "results": filtered,
             "summary": summary,
         })
 
@@ -186,6 +196,7 @@ def recommendation_list_create(request):
     if serializer.is_valid():
 
         recommendation = serializer.save()
+        _invalidate_recommendation_cache()
 
         return Response(
             RecommendationSerializer(recommendation).data,
@@ -619,13 +630,89 @@ def generate_rekomendasi_infrastruktur():
             row["gap_terhadap_kota_pp"]
         )
 
+        daftar_sekolah = row.get("daftar_sekolah", [])
+
+        if isinstance(daftar_sekolah, str):
+            import json
+            daftar_sekolah = json.loads(daftar_sekolah)
+
+        if not isinstance(daftar_sekolah, list):
+            daftar_sekolah = []
+
+        detail_sekolah = []
+
+        for sekolah in daftar_sekolah:
+            if not isinstance(sekolah, dict):
+                continue
+
+            baik = nilai_angka(sekolah.get("ruang_kelas_baik", 0))
+            ringan = nilai_angka(sekolah.get("rusak_ringan", 0))
+            sedang = nilai_angka(sekolah.get("rusak_sedang", 0))
+            berat = nilai_angka(sekolah.get("rusak_berat", 0))
+            total_rusak_sekolah = nilai_angka(
+                sekolah.get("total_ruang_rusak", ringan + sedang + berat)
+            )
+
+            if total_rusak_sekolah <= 0:
+                continue
+
+            total_kelas_sekolah = nilai_angka(
+                sekolah.get("total_ruang_kelas", baik + total_rusak_sekolah)
+            )
+            persen_rusak_sekolah = (
+                round(float(sekolah["persen_rusak"]), 2)
+                if sekolah.get("persen_rusak") is not None
+                else (
+                    round(100.0 * total_rusak_sekolah / total_kelas_sekolah, 2)
+                    if total_kelas_sekolah > 0
+                    else 0.0
+                )
+            )
+
+            detail_sekolah.append({
+                "npsn": str(sekolah.get("npsn", "-") or "-"),
+                "nama_sekolah": str(
+                    sekolah.get("nama_sekolah", "Nama tidak tersedia")
+                    or "Nama tidak tersedia"
+                ),
+                "jenjang": str(sekolah.get("jenjang", "-") or "-"),
+                "ruang_kelas_baik": baik,
+                "rusak_ringan": ringan,
+                "rusak_sedang": sedang,
+                "rusak_berat": berat,
+                "total_ruang_rusak": total_rusak_sekolah,
+                "total_ruang_kelas": total_kelas_sekolah,
+                "persen_rusak": persen_rusak_sekolah,
+            })
+
+        detail_sekolah.sort(
+            key=lambda item: (
+                -float(item["persen_rusak"]),
+                -int(item["total_ruang_rusak"]),
+                item["nama_sekolah"],
+            )
+        )
+
+        rincian_sekolah_lines = [
+            f"- {item['nama_sekolah']} ({item['jenjang']}): "
+            f"{item['persen_rusak']:.2f}% ({item['total_ruang_rusak']}/{item['total_ruang_kelas']} ruang rusak)"
+            for item in detail_sekolah
+        ]
+        rincian_sekolah_text = (
+            "Daftar sekolah dengan ruang kelas rusak:\n"
+            + "\n".join(rincian_sekolah_lines)
+            if rincian_sekolah_lines
+            else "Tidak ditemukan sekolah dengan ruang kelas rusak."
+        )
+
         deskripsi = (
             f"Indikator: {row['indikator']}\n\n"
 
             f"Hasil analisis: {row['hasil_temuan']}\n\n"
 
             f"Jumlah sekolah terdata: "
-            f"{nilai_angka(row['jumlah_sekolah_terdata'])} sekolah.\n"
+            f"{nilai_angka(row['jumlah_sekolah_terdata'])} sekolah SD-SMP "
+            f"({len(detail_sekolah)} sekolah memiliki ruang kelas rusak).\n"
 
             f"Persentase kerusakan ruang kelas: "
             f"{persentase:.2f}%.\n"
@@ -639,6 +726,8 @@ def generate_rekomendasi_infrastruktur():
             f"Jumlah ruang kelas rusak berat: "
             f"{jumlah_rusak_berat} ruang.\n\n"
 
+            f"{rincian_sekolah_text}\n\n"
+
             f"Tingkat telaah: {row['tingkat_telaah']}.\n\n"
 
             f"Rekomendasi tindak lanjut:\n"
@@ -648,47 +737,12 @@ def generate_rekomendasi_infrastruktur():
             f"{row['status_rekomendasi']}.\n\n"
 
             "Sumber data: kerusakan sarana pendidikan "
-            "SD tahun 2025.\n\n"
+            "SD-SMP tahun 2025.\n\n"
 
-            "Catatan: Analisis hanya mencakup sekolah "
+            "Catatan: Analisis hanya mencakup sekolah SD-SMP "
             "yang memiliki data kerusakan. Hasil merupakan "
             "usulan telaah dan belum menjadi penetapan "
             "prioritas rehabilitasi resmi."
-        )
-
-        daftar_sekolah = row.get('daftar_sekolah', [])
-
-        if isinstance(daftar_sekolah, str):                                                                                                                                                         
-            import json
-            daftar_sekolah = json.loads(daftar_sekolah)
-
-        rincian_sekolah = []
-
-        for sekolah in daftar_sekolah:
-            total_rusak_sekolah = (
-                int(sekolah.get('rusak_ringan', 0))
-                + int(sekolah.get('rusak_sedang', 0))
-                + int(sekolah.get('rusak_berat', 0))
-            )
-
-            if total_rusak_sekolah <= 0:
-                continue
-
-            rincian_sekolah.append(
-                f"- {sekolah.get('nama_sekolah', 'Nama tidak tersedia')} "
-                f"(NPSN: {sekolah.get('npsn', '-')})\n"
-                f"  Ruang kelas baik: {sekolah.get('ruang_kelas_baik', 0)}\n"
-                f"  Rusak ringan: {sekolah.get('rusak_ringan', 0)}\n"
-                f"  Rusak sedang: {sekolah.get('rusak_sedang', 0)}\n"
-                f"  Rusak berat: {sekolah.get('rusak_berat', 0)}\n"
-                f"  Total ruang rusak: {total_rusak_sekolah}"
-            )
-
-        rincian_sekolah_text = (
-            '\n\nRincian sekolah yang memiliki ruang kelas rusak:\n'
-            + '\n'.join(rincian_sekolah)
-            if rincian_sekolah
-            else '\n\nTidak ditemukan rincian sekolah yang memiliki ruang kelas rusak.'
         )
 
         daftar.append({
@@ -700,7 +754,7 @@ def generate_rekomendasi_infrastruktur():
             ),
 
             "judul": (
-                f"Evaluasi Kerusakan Ruang Kelas SD - {wilayah}"
+                f"Evaluasi Kerusakan Ruang Kelas SD-SMP - {wilayah}"
             ),
 
             "deskripsi": deskripsi,
@@ -715,7 +769,7 @@ def generate_rekomendasi_infrastruktur():
 
             "dampak": (
                 "Mendukung identifikasi kebutuhan verifikasi "
-                "kondisi ruang kelas dan perencanaan "
+                "kondisi ruang kelas SD-SMP dan perencanaan "
                 "pemeliharaan atau rehabilitasi sarana "
                 "pendidikan."
             ),
@@ -727,6 +781,8 @@ def generate_rekomendasi_infrastruktur():
             "confidence": "",
 
             "sumber_analisis": "INFRASTRUKTUR_SD_2025",
+
+            "detail_sekolah": detail_sekolah,
         })
 
     return daftar
@@ -1884,6 +1940,7 @@ def jalankan_generator_rekomendasi():
     with transaction.atomic():
         hasil_simpan = simpan_rekomendasi(daftar_rekomendasi)
 
+    _invalidate_recommendation_cache()
     berhasil = len(kesalahan) == 0
 
     return {
@@ -1919,15 +1976,22 @@ def recommendation_generate(request):
 
     try:
         hasil = jalankan_generator_rekomendasi()
-    except Exception as exc:
+    except Exception:
+        logger.exception("Gagal menjalankan generator rekomendasi.")
         return Response(
             {
                 "success": False,
                 "detail": "Gagal menyimpan rekomendasi ke database.",
-                "error": str(exc),
             },
             status=status.HTTP_500_INTERNAL_SERVER_ERROR,
         )
+
+    record_activity(
+        request,
+        "menjalankan generator rekomendasi kebijakan",
+        f"{hasil.get('jumlah_rekomendasi', 0)} rekomendasi sektoral",
+        "Rekomendasi",
+    )
 
     return Response(
         hasil,
@@ -2007,6 +2071,14 @@ def recommendation_detail(request, pk):
                     ]
                 )
 
+            record_activity(
+                request,
+                f"mengubah status rekomendasi menjadi '{updated.status}'",
+                updated.judul,
+                "Rekomendasi",
+            )
+            _invalidate_recommendation_cache()
+
             return Response(
                 RecommendationSerializer(updated).data
             )
@@ -2017,7 +2089,16 @@ def recommendation_detail(request, pk):
         )
 
     # DELETE
+    deleted_title = recommendation.judul
     recommendation.delete()
+    _invalidate_recommendation_cache()
+
+    record_activity(
+        request,
+        "menghapus rekomendasi kebijakan",
+        deleted_title,
+        "Rekomendasi",
+    )
 
     return Response(
         {

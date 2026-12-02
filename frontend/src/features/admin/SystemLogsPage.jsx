@@ -1,4 +1,5 @@
 import React, { useState } from 'react'
+import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import {
   Server,
   Activity,
@@ -15,76 +16,48 @@ import { Button } from '@/components/ui/Button'
 import { PageHeader } from '@/components/ui/PageHeader'
 import { StatCard, StatGrid } from '@/components/ui/StatCard'
 import { useUIStore } from '@/store/useUIStore'
+import { systemLogsApi } from '@/api/activity'
 import { cn } from '@/utils/cn'
 
 export function SystemLogsPage() {
   const { addToast } = useUIStore()
+  const queryClient = useQueryClient()
   const [logFilter, setLogFilter] = useState('ALL')
   const [searchQuery, setSearchQuery] = useState('')
   const [isStreaming, setIsStreaming] = useState(true)
 
-  const initialLogs = [
-    {
-      id: 1,
-      time: '13:05:42',
-      level: 'INFO',
-      source: 'Django-Core',
-      msg: 'HTTP GET /api/insights/?kategori=Kemiskinan&tahun=2025 200 OK (36ms)',
-    },
-    {
-      id: 2,
-      time: '13:05:18',
-      level: 'SUCCESS',
-      source: 'SIDATIN-Sync',
-      msg: 'Koneksi gateway sidatin.dumaikota.go.id tervalidasi. 48 record spasial disinkronkan.',
-    },
-    {
-      id: 3,
-      time: '13:04:55',
-      level: 'INFO',
-      source: 'Auth-Service',
-      msg: 'Autentikasi sesi berhasil untuk pengguna "admin" (Dinas Komunikasi dan Informatika).',
-    },
-    {
-      id: 4,
-      time: '13:03:12',
-      level: 'WARN',
-      source: 'Analysis-Worker',
-      msg: 'Cache multivariat kadaluarsa untuk Dumai Barat. Mengomputasi ulang matriks korelasi Pearson.',
-    },
-    {
-      id: 5,
-      time: '13:02:40',
-      level: 'INFO',
-      source: 'Policy-Engine',
-      msg: 'Penyusunan sintesis AI selesai: Akurasi model OLS terhitung 95,4% dengan confidence interval 99%.',
-    },
-    {
-      id: 6,
-      time: '13:00:02',
-      level: 'INFO',
-      source: 'Scheduler-Cron',
-      msg: 'Jadwal pembersihan berkas temporary dan audit session pool berjalan normal (0 stale entries).',
-    },
-    {
-      id: 7,
-      time: '12:58:19',
-      level: 'SUCCESS',
-      source: 'Database-PG',
-      msg: 'Database connection pool PostgreSQL si_tuah_db operational: 12/50 active connections.',
-    },
-  ]
+  const { data: systemData } = useQuery({
+    queryKey: ['system-logs'],
+    queryFn: () => systemLogsApi.getLogs(),
+    refetchInterval: isStreaming ? 5000 : false,
+    staleTime: 0,
+  })
 
-  const [logs, setLogs] = useState(initialLogs)
+  const logs = systemData?.logs || []
+  const telemetry = systemData?.telemetry || {}
+
+  const clearMutation = useMutation({
+    mutationFn: () => systemLogsApi.clearLogs(),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['system-logs'] })
+      addToast({
+        type: 'info',
+        title: 'Konsol Dibersihkan',
+        message: 'Log tampilan server telah dikosongkan.',
+      })
+    },
+    onError: () => {
+      addToast({
+        type: 'error',
+        title: 'Gagal Membersihkan Log',
+        message: 'Terjadi kendala saat membersihkan log sistem.',
+      })
+    },
+  })
 
   // Clear logs handler
   const handleClear = () => {
-    setLogs([])
-    addToast({
-      type: 'info',
-      title: 'Konsol Dibersihkan',
-      message: 'Log tampilan telah dikosongkan.',
-    })
+    clearMutation.mutate()
   }
 
   // Export logs handler
@@ -166,36 +139,36 @@ export function SystemLogsPage() {
       <StatGrid cols={4}>
         <StatCard
           title="API Backend Gateway"
-          value="200 OK"
-          hint="Rata-rata Latensi 38ms"
-          badgeText="Online"
+          value={telemetry.gateway_status || '200 OK'}
+          hint={telemetry.gateway_hint || 'Memantau latensi API'}
+          badgeText={telemetry.gateway_badge || 'Online'}
           badgeVariant="success"
           icon={Server}
           tone="success"
         />
         <StatCard
           title="Basis Data PostgreSQL"
-          value="12 / 50"
-          hint="Pool Koneksi Aktif"
-          badgeText="Normal"
+          value={telemetry.db_connections || '- / 50'}
+          hint={telemetry.db_hint || 'Pool Koneksi Aktif'}
+          badgeText={telemetry.db_badge || 'Normal'}
           badgeVariant="info"
           icon={HardDrive}
           tone="primary"
         />
         <StatCard
           title="Beban CPU Server"
-          value="14%"
-          hint="4 vCPU Diskominfo Cloud"
-          badgeText="Rendah"
+          value={telemetry.cpu_value || '-'}
+          hint={telemetry.cpu_hint || 'Processor Server'}
+          badgeText={telemetry.cpu_badge || 'Stabil'}
           badgeVariant="success"
           icon={Cpu}
           tone="success"
         />
         <StatCard
           title="Penggunaan Memori (RAM)"
-          value="2,8 / 8 GB"
-          hint="Cache Redis & Gunicorn"
-          badgeText="35%"
+          value={telemetry.ram_display || '-'}
+          hint={telemetry.ram_hint || 'Memori Sistem & Django'}
+          badgeText={telemetry.ram_percent || '-'}
           badgeVariant="neutral"
           icon={Activity}
           tone="warning"
@@ -254,8 +227,15 @@ export function SystemLogsPage() {
           </div>
 
           <div className="flex items-center gap-2">
-            <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse"></span>
-            <span className="text-emerald-400 font-semibold">STREAM LIVE</span>
+            <span
+              className={cn(
+                'w-2 h-2 rounded-full',
+                isStreaming ? 'bg-emerald-400 animate-pulse' : 'bg-amber-400'
+              )}
+            ></span>
+            <span className={cn('font-semibold', isStreaming ? 'text-emerald-400' : 'text-amber-400')}>
+              {isStreaming ? 'STREAM LIVE' : 'JEDA'}
+            </span>
           </div>
         </div>
 

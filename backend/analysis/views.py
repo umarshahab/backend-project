@@ -2,7 +2,12 @@
 import logging
 import json
 
+import numpy as np
 import pandas as pd
+from scipy import stats
+from sklearn.ensemble import RandomForestRegressor
+from sklearn.linear_model import LinearRegression
+from sklearn.preprocessing import StandardScaler
 
 from django.core.cache import cache
 from rest_framework.decorators import (
@@ -13,11 +18,14 @@ from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework import status
 
+from dashboard.views import get_regional_data
 from prediction.data_adapter import (
     get_data_kelurahan,
     get_data_imunisasi,
     get_data_kesiapan,
     get_data_kesiapan_imunisasi,
+    get_data_pertumbuhan_penduduk,
+    get_data_tenaga_kerja,
 )
 
 from prediction.ml_service import get_prediction_engine
@@ -30,8 +38,266 @@ from ml_models.engine import (
 
 logger = logging.getLogger(__name__)
 
-ANALYSIS_OVERVIEW_CACHE_KEY = "analysis:overview:v1"
+ANALYSIS_OVERVIEW_CACHE_KEY = "analysis:overview:v2"
 ANALYSIS_CACHE_TTL = 60
+
+
+def _kekuatan_korelasi(nilai):
+    abs_v = abs(float(nilai))
+    if abs_v >= 0.7:
+        return "Kuat"
+    if abs_v >= 0.4:
+        return "Sedang"
+    return "Lemah"
+
+
+def build_lima_pertanyaan(df_kelurahan, hasil_cluster, profil_cluster, outlier_kelurahan):
+    """
+    Menyusun 5 Pertanyaan Detail analitik:
+    - P1: Korelasi Spearman/Pearson (Perhitungan)
+    - P2: Identifikasi Indikator Penting - Random Forest & MLR (Bersyarat)
+    - P3: Pengelompokan Wilayah - K-Means Clustering (AI)
+    - P4: Penentuan Prioritas Wilayah - Weighted Sum Model / WSM (Perhitungan)
+    - P5: Deteksi Permasalahan - Outlier IQR & MAD (Perhitungan)
+    """
+
+    df = df_kelurahan.copy()
+    for col in [
+        "penduduk_jumlah_penduduk",
+        "bansos_pbi_jk",
+        "bansos_pkh",
+        "bansos_sembako",
+        "disabilitas_grand_total",
+    ]:
+        df[col] = pd.to_numeric(df[col], errors="coerce").fillna(0.0)
+
+    pop = df["penduduk_jumlah_penduduk"].replace(0, np.nan)
+    df["total_bansos_per_1000"] = (
+        (df["bansos_pbi_jk"] + df["bansos_pkh"] + df["bansos_sembako"]) / pop * 1000
+    ).fillna(0.0)
+    df["pbi_jk_per_1000"] = (df["bansos_pbi_jk"] / pop * 1000).fillna(0.0)
+    df["pkh_per_1000"] = (df["bansos_pkh"] / pop * 1000).fillna(0.0)
+    df["sembako_per_1000"] = (df["bansos_sembako"] / pop * 1000).fillna(0.0)
+    df["disabilitas_per_1000"] = (df["disabilitas_grand_total"] / pop * 1000).fillna(0.0)
+
+    # Gabungkan tenaga kerja & pertumbuhan penduduk tingkat kelurahan secara aman.
+    try:
+        df_kerja = get_data_tenaga_kerja()
+        if df_kerja is not None and not df_kerja.empty:
+            kel_kerja = df_kerja[df_kerja["tingkat_wilayah"] == "KELURAHAN"].copy()
+            kel_kerja["total_penduduk_kerja"] = pd.to_numeric(
+                kel_kerja["total_penduduk_kerja"], errors="coerce"
+            ).fillna(0.0)
+            kel_kerja["belum_bekerja"] = pd.to_numeric(
+                kel_kerja["belum_bekerja"], errors="coerce"
+            ).fillna(0.0)
+            kel_kerja["persen_belum_bekerja"] = np.where(
+                kel_kerja["total_penduduk_kerja"] > 0,
+                kel_kerja["belum_bekerja"] / kel_kerja["total_penduduk_kerja"] * 100,
+                0.0,
+            )
+            df = df.merge(
+                kel_kerja[["kode_wilayah", "persen_belum_bekerja"]],
+                on="kode_wilayah",
+                how="left",
+            )
+    except Exception:
+        logger.warning("Data tenaga kerja gagal digabung ke analisis P1/P2.", exc_info=True)
+
+    if "persen_belum_bekerja" not in df.columns:
+        df["persen_belum_bekerja"] = 0.0
+    df["persen_belum_bekerja"] = df["persen_belum_bekerja"].fillna(0.0)
+
+    try:
+        df_pert = get_data_pertumbuhan_penduduk()
+        if df_pert is not None and not df_pert.empty and "perubahan_penduduk_persen" in df_pert.columns:
+            df_pert_sub = df_pert[["kode_wilayah", "perubahan_penduduk_persen"]].copy()
+            df_pert_sub["perubahan_penduduk_persen"] = pd.to_numeric(
+                df_pert_sub["perubahan_penduduk_persen"], errors="coerce"
+            ).fillna(0.0)
+            df = df.merge(df_pert_sub, on="kode_wilayah", how="left")
+    except Exception:
+        logger.warning("Data pertumbuhan penduduk gagal digabung ke analisis P1/P2.", exc_info=True)
+
+    if "perubahan_penduduk_persen" not in df.columns:
+        df["perubahan_penduduk_persen"] = 0.0
+    df["perubahan_penduduk_persen"] = df["perubahan_penduduk_persen"].fillna(0.0)
+
+    # P1: Korelasi Spearman/Pearson terhadap rasio pencatatan BANSOS (36 kelurahan)
+    target_y = df["total_bansos_per_1000"].to_numpy(dtype=float)
+    kandidat_x = [
+        ("disabilitas_per_1000", "Disabilitas per 1.000 Penduduk"),
+        ("persen_belum_bekerja", "Tenaga Kerja: Belum/Tidak Bekerja (%)"),
+        ("penduduk_jumlah_penduduk", "Jumlah Penduduk"),
+        ("perubahan_penduduk_persen", "Pertumbuhan Penduduk (%)"),
+    ]
+    korelasi_hasil = []
+    for col, label in kandidat_x:
+        x_vals = df[col].to_numpy(dtype=float)
+        if len(x_vals) >= 4 and np.std(x_vals) > 0 and np.std(target_y) > 0:
+            r_val, p_pearson = stats.pearsonr(x_vals, target_y)
+            rho_val, p_spearman = stats.spearmanr(x_vals, target_y)
+        else:
+            r_val, p_pearson, rho_val, p_spearman = 0.0, 1.0, 0.0, 1.0
+        korelasi_hasil.append({
+            "indikator": label,
+            "kolom": col,
+            "pearson_r": round(float(r_val), 3),
+            "pearson_p": round(float(p_pearson), 4),
+            "spearman_rho": round(float(rho_val), 3),
+            "spearman_p": round(float(p_spearman), 4),
+            "arah": "Positif" if rho_val >= 0 else "Negatif",
+            "kekuatan": _kekuatan_korelasi(rho_val),
+        })
+    korelasi_hasil.sort(key=lambda item: abs(item["spearman_rho"]), reverse=True)
+
+    # P2: Random Forest & MLR Bersyarat (target: total_bansos_per_1000 sebagai proksi pencatatan bansos)
+    fitur_p2 = [
+        ("disabilitas_per_1000", "Disabilitas per 1.000 Penduduk"),
+        ("persen_belum_bekerja", "Belum/Tidak Bekerja (%)"),
+        ("penduduk_jumlah_penduduk", "Jumlah Penduduk"),
+        ("perubahan_penduduk_persen", "Pertumbuhan Penduduk (%)"),
+    ]
+    X_raw = df[[c for c, _ in fitur_p2]].to_numpy(dtype=float)
+    rf_importances = []
+    mlr_r2 = 0.0
+    if len(df) >= 10 and np.std(target_y) > 0:
+        rf = RandomForestRegressor(n_estimators=100, random_state=42, max_depth=4)
+        rf.fit(X_raw, target_y)
+
+        X_scaled = StandardScaler().fit_transform(X_raw)
+        mlr = LinearRegression().fit(X_scaled, target_y)
+        mlr_r2 = float(mlr.score(X_scaled, target_y))
+
+        for idx, (col, label) in enumerate(fitur_p2):
+            rf_importances.append({
+                "indikator": label,
+                "kolom": col,
+                "importance_persen": round(float(rf.feature_importances_[idx]) * 100, 2),
+                "koefisien_mlr_standar": round(float(mlr.coef_[idx]), 3),
+            })
+        rf_importances.sort(key=lambda item: item["importance_persen"], reverse=True)
+
+    # P3: K-Means Clustering (satu-satunya model AI)
+    distribusi_c = hasil_cluster["cluster_d_k2"].value_counts().to_dict()
+    c1_count = int(distribusi_c.get("C1", 0))
+    c2_count = int(distribusi_c.get("C2", 0))
+
+    # P4: Weighted Sum Model (WSM) pada 7 kecamatan
+    try:
+        regional = get_regional_data()
+    except Exception:
+        regional = []
+    wsm_ranking = sorted(
+        [
+            {
+                "peringkat": r.get("prioritas", 0),
+                "nama_kecamatan": r["nama"],
+                "skor_wsm": r.get("skor_wsm", 0),
+                "rasio_bansos": r["rasio_penerima_bansos"],
+                "belum_bekerja_persen": r["persen_belum_bekerja"],
+                "kerusakan_sd_smp_persen": r["persen_rusak_sd_smp"],
+                "kategori": r.get("kategori", "Sedang"),
+            }
+            for r in regional
+        ],
+        key=lambda item: item["peringkat"],
+    )
+
+    return [
+        {
+            "id": "P1",
+            "judul": "1. Analisis Hubungan Indikator",
+            "jenis": "Analisis Perhitungan",
+            "metode": "Korelasi Spearman & Pearson",
+            "pertanyaan": (
+                "Bagaimana hubungan statistik antara indikator lintas sektor (kependudukan, "
+                "tenaga kerja, pendidikan SD–SMP, kesehatan, dan disabilitas) dengan pencatatan "
+                "penerima bantuan sosial PBI-JK, PKH, serta Sembako antarwilayah di Kota Dumai?"
+            ),
+            "ringkasan": (
+                f"Hubungan terkuat pada pencatatan BANSOS per 1.000 penduduk ditunjukkan oleh "
+                f"{korelasi_hasil[0]['indikator']} (Spearman ρ = {korelasi_hasil[0]['spearman_rho']}, "
+                f"Pearson r = {korelasi_hasil[0]['pearson_r']}, kekuatan {korelasi_hasil[0]['kekuatan']})."
+                if korelasi_hasil else "Data korelasi belum mencukupi."
+            ),
+            "catatan": "Korelasi mengukur asosiasi statistik pencatatan BANSOS lintas wilayah, bukan sebab-akibat maupun tingkat kemiskinan absolut.",
+            "tabel": korelasi_hasil,
+        },
+        {
+            "id": "P2",
+            "judul": "2. Identifikasi Indikator Penting",
+            "jenis": "Perhitungan Bersyarat",
+            "metode": "Random Forest & Regresi Linear Berganda (MLR) — Bersyarat",
+            "pertanyaan": (
+                "Indikator lintas sektor apa yang menunjukkan kontribusi paling konsisten terhadap "
+                "variasi pencatatan bantuan sosial antarwilayah di Kota Dumai?"
+            ),
+            "ringkasan": (
+                f"Pada uji bersyarat terhadap indeks pencatatan BANSOS (R² MLR = {mlr_r2:.2f}), "
+                f"fitur paling informatif adalah {rf_importances[0]['indikator']} "
+                f"(importance {rf_importances[0]['importance_persen']}%)."
+                if rf_importances else "Model bersyarat belum dapat dijalankan."
+            ),
+            "catatan": (
+                "BERSYARAT: Random Forest dan MLR membutuhkan target numerik independen yang jelas serta observasi memadai. "
+                "Hasil tidak membuktikan hubungan sebab-akibat dan tidak menggantikan pengukuran kemiskinan resmi."
+            ),
+            "r2_mlr": round(mlr_r2, 3),
+            "tabel": rf_importances,
+        },
+        {
+            "id": "P3",
+            "judul": "3. Pengelompokan Karakteristik Wilayah",
+            "jenis": "Model AI (Machine Learning)",
+            "metode": "K-Means D-Residual K2",
+            "pertanyaan": (
+                "Bagaimana kelurahan di Kota Dumai dikelompokkan berdasarkan kemiripan pola "
+                "BANSOS dan disabilitas terhadap prediksi jumlah penduduk?"
+            ),
+            "ringkasan": (
+                f"Satu-satunya model AI (K-Means D-Residual K2) membagi 36 kelurahan menjadi "
+                f"C1 ({c1_count} kelurahan: BANSOS & disabilitas tercatat cenderung lebih tinggi dibanding prediksi jumlah penduduk) "
+                f"dan C2 ({c2_count} kelurahan: cenderung lebih rendah dibanding prediksi jumlah penduduk)."
+            ),
+            "catatan": "Label C1 dan C2 adalah pengelompokan pola residual administratif, bukan label miskin/tidak miskin atau penetapan prioritas resmi.",
+            "tabel": profil_cluster.get("profil", []),
+        },
+        {
+            "id": "P4",
+            "judul": "4. Penentuan Prioritas Wilayah",
+            "jenis": "Analisis Perhitungan",
+            "metode": "Weighted Sum Model (WSM)",
+            "pertanyaan": (
+                "Wilayah kecamatan mana yang perlu diprioritaskan berdasarkan bobot indikator "
+                "BANSOS (30%), tenaga kerja belum bekerja (25%), kerusakan SD–SMP (25%), dan disabilitas (20%)?"
+            ),
+            "ringkasan": (
+                f"Berdasarkan perhitungan WSM, peringkat #1 ditempati Kecamatan {wsm_ranking[0]['nama_kecamatan']} "
+                f"(skor {wsm_ranking[0]['skor_wsm']}), diikuti {wsm_ranking[1]['nama_kecamatan']} "
+                f"(skor {wsm_ranking[1]['skor_wsm']})."
+                if len(wsm_ranking) >= 2 else "Peringkat WSM belum tersedia."
+            ),
+            "catatan": "Skor WSM bersifat kalkulasi terbobot lintas indikator untuk membantu telaah prioritas perangkat daerah.",
+            "tabel": wsm_ranking,
+        },
+        {
+            "id": "P5",
+            "judul": "5. Deteksi Permasalahan / Pencilan Data",
+            "jenis": "Analisis Perhitungan",
+            "metode": "Deteksi Outlier (IQR 1,5 & MAD 3,5)",
+            "pertanyaan": (
+                "Kelurahan dan indikator mana yang menunjukkan nilai menyimpang dibandingkan "
+                "wilayah lain sehingga perlu ditinjau lebih lanjut?"
+            ),
+            "ringkasan": (
+                f"Terdeteksi {len(outlier_kelurahan)} kelurahan dengan nilai ekstrem pada indikator BANSOS atau disabilitas "
+                f"(skala jumlah maupun rasio per 1.000 penduduk)."
+            ),
+            "catatan": "Nilai ekstrem belum tentu merupakan masalah; hasil perlu diperiksa berdasarkan konteks lapangan dan validitas pencatatan data.",
+            "tabel": outlier_kelurahan,
+        },
+    ]
 
 
 # ============================================================
@@ -334,6 +600,15 @@ def analysis_overview(request):
             hasil_cluster,
         )
 
+        # 6B. 5 PERTANYAAN DETAIL (P1–P5)
+
+        lima_pertanyaan = build_lima_pertanyaan(
+            df_kelurahan,
+            hasil_cluster,
+            profil_cluster,
+            outlier_kelurahan,
+        )
+
         # ----------------------------------------------------
         # 7. DATA IMUNISASI (SATU QUERY SAJA)
         # ----------------------------------------------------
@@ -440,6 +715,10 @@ def analysis_overview(request):
             # PROFIL KARAKTERISTIK CLUSTER
 
             "profil_cluster": profil_cluster,
+
+            # 5 PERTANYAAN DETAIL (P1–P5)
+
+            "lima_pertanyaan": lima_pertanyaan,
 
             # ------------------------------------------------
             # STATISTIK DESKRIPTIF

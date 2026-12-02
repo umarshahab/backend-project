@@ -104,6 +104,7 @@ class InsightAndPerformanceTests(SimpleTestCase):
         with (
             patch("prediction.data_adapter.execute_query", side_effect=fake_query),
             patch("dashboard.models.Recommendation.objects.aggregate", return_value=mock_agg),
+            patch("dashboard.insight_views.get_regional_data", return_value=[]),
         ):
             resp1 = insight_views.get_insights(self._auth_get("/api/insights/"))
             self.assertEqual(resp1.status_code, 200)
@@ -115,6 +116,7 @@ class InsightAndPerformanceTests(SimpleTestCase):
             self.assertIn("ringkasan_outlier", resp1.data)
             self.assertIn("ringkasan_sektoral", resp1.data)
             self.assertIn("kpis", resp1.data)
+            self.assertIn("sorotanUtama", resp1.data)
             self.assertIn("sintesisKebijakan", resp1.data)
             self.assertIn("temuanSektor", resp1.data)
             self.assertEqual(resp1.data["ringkasan_sektoral"]["rekomendasi_db"]["total"], 12)
@@ -163,11 +165,22 @@ class InsightAndPerformanceTests(SimpleTestCase):
                 return df_imu.copy()
             return df_kel.copy()
 
-        with patch("prediction.data_adapter.execute_query", side_effect=fake_query):
+        with (
+            patch("prediction.data_adapter.execute_query", side_effect=fake_query),
+            patch("analysis.views.get_regional_data", return_value=[]),
+            patch("analysis.views.get_data_tenaga_kerja", return_value=pd.DataFrame()),
+            patch("analysis.views.get_data_pertumbuhan_penduduk", return_value=pd.DataFrame()),
+        ):
             resp1 = analysis_overview(self._auth_get("/api/analysis/overview/"))
             self.assertEqual(resp1.status_code, 200)
             self.assertEqual(call_count, 2)
             self.assertIn("profil_cluster", resp1.data)
+            self.assertIn("lima_pertanyaan", resp1.data)
+            self.assertEqual(len(resp1.data["lima_pertanyaan"]), 5)
+            self.assertEqual(
+                [q["id"] for q in resp1.data["lima_pertanyaan"]],
+                ["P1", "P2", "P3", "P4", "P5"],
+            )
 
             resp2 = analysis_overview(self._auth_get("/api/analysis/overview/"))
             self.assertEqual(resp2.status_code, 200)
@@ -202,14 +215,22 @@ class InsightAndPerformanceTests(SimpleTestCase):
                 "pbi_jk": 4000,
                 "pkh": 1000,
                 "sembako": 1500,
+                "disabilitas": 120,
+                "tenaga_kerja_total": 48000,
+                "belum_bekerja": 20000,
+                "bekerja": 24000,
                 "rumah_sakit_umum": 1,
                 "rumah_sakit_khusus": 0,
                 "puskesmas_rawat_inap": 1,
                 "puskesmas_non_rawat_inap": 1,
                 "klinik_pratama": 3,
                 "posyandu": 20,
+                "total_bayi_terimunisasi": 350,
                 "jumlah_sekolah": 18,
+                "jumlah_sekolah_sd_smp": 15,
                 "peserta_didik": 6200,
+                "ruang_baik": 100,
+                "ruang_rusak": 80,
             }
         ]
         with patch("dashboard.views.fetch_all", return_value=sample_rows) as mocked_fetch:
@@ -224,3 +245,178 @@ class InsightAndPerformanceTests(SimpleTestCase):
             )
             self.assertEqual(resp2.status_code, 200)
             self.assertEqual(mocked_fetch.call_count, 1)
+
+            resp_map = dashboard_views.dashboard_map(
+                self._auth_get("/api/dashboard/map")
+            )
+            self.assertEqual(resp_map.status_code, 200)
+            self.assertEqual(mocked_fetch.call_count, 1)
+
+    def test_infrastruktur_recommendation_includes_damaged_schools_and_percent(self):
+        from dashboard.models import Recommendation
+        from dashboard.recommendation_views import generate_rekomendasi_infrastruktur
+        from dashboard.serializers import RecommendationSerializer
+
+        df_pend = pd.DataFrame([
+            {
+                "kode_wilayah": "147201",
+                "nama_kecamatan": "DUMAI BARAT",
+                "jumlah_sekolah": 3,
+                "ruang_kelas_baik": 12,
+                "rusak_ringan": 2,
+                "rusak_sedang": 2,
+                "rusak_berat": 2,
+                "total_ruang_rusak": 6,
+                "total_ruang_kelas": 18,
+                "daftar_sekolah": [
+                    {
+                        "npsn": "10400001",
+                        "nama_sekolah": "SDN 01 DUMAI BARAT",
+                        "jenjang": "SD",
+                        "ruang_kelas_baik": 8,
+                        "rusak_ringan": 0,
+                        "rusak_sedang": 0,
+                        "rusak_berat": 0,
+                        "total_ruang_rusak": 0,
+                    },
+                    {
+                        "npsn": "10400002",
+                        "nama_sekolah": "SMPN 02 DUMAI BARAT",
+                        "jenjang": "SMP",
+                        "ruang_kelas_baik": 2,
+                        "rusak_ringan": 1,
+                        "rusak_sedang": 1,
+                        "rusak_berat": 2,
+                        "total_ruang_rusak": 4,
+                    },
+                    {
+                        "npsn": "10400003",
+                        "nama_sekolah": "SDN 03 DUMAI BARAT",
+                        "jenjang": "SD",
+                        "ruang_kelas_baik": 2,
+                        "rusak_ringan": 1,
+                        "rusak_sedang": 1,
+                        "rusak_berat": 0,
+                        "total_ruang_rusak": 2,
+                    },
+                ],
+            },
+            *[
+                {
+                    "kode_wilayah": f"14720{i}",
+                    "nama_kecamatan": f"KECAMATAN {i}",
+                    "jumlah_sekolah": 1,
+                    "ruang_kelas_baik": 10,
+                    "rusak_ringan": 0,
+                    "rusak_sedang": 0,
+                    "rusak_berat": 0,
+                    "total_ruang_rusak": 0,
+                    "total_ruang_kelas": 10,
+                    "daftar_sekolah": [],
+                }
+                for i in range(2, 8)
+            ],
+        ])
+
+        with patch(
+            "dashboard.recommendation_views.get_data_pendidikan_sd",
+            return_value=df_pend,
+        ):
+            daftar = generate_rekomendasi_infrastruktur()
+
+        self.assertEqual(len(daftar), 1)
+        item = daftar[0]
+        self.assertEqual(item["kategori"], "Infrastruktur")
+        self.assertEqual(len(item["detail_sekolah"]), 2)
+        self.assertEqual(item["detail_sekolah"][0]["nama_sekolah"], "SMPN 02 DUMAI BARAT")
+        self.assertAlmostEqual(item["detail_sekolah"][0]["persen_rusak"], 66.67, places=2)
+        self.assertEqual(item["detail_sekolah"][1]["nama_sekolah"], "SDN 03 DUMAI BARAT")
+        self.assertAlmostEqual(item["detail_sekolah"][1]["persen_rusak"], 50.0, places=2)
+
+        serializer = RecommendationSerializer(
+            Recommendation(
+                judul=item["judul"],
+                deskripsi=item["deskripsi"],
+                prioritas=item["prioritas"],
+                kategori=item["kategori"],
+                sektor=item["sektor"],
+                lokasi=item["lokasi"],
+                dampak=item["dampak"],
+                target_waktu=item["target_waktu"],
+                opd=item["opd"],
+                detail_sekolah=item["detail_sekolah"],
+            )
+        )
+        self.assertEqual(len(serializer.data["detailSekolah"]), 2)
+        self.assertEqual(
+            serializer.data["detailSekolah"][0]["persen_rusak"],
+            66.67,
+        )
+        self.assertIn("SMPN 02 DUMAI BARAT (SMP): 66.67%", item["deskripsi"])
+        self.assertIn("SDN 03 DUMAI BARAT (SD): 50.00%", item["deskripsi"])
+
+    def test_reports_activity_and_system_logs_urls_and_permissions(self):
+        from dashboard.audit_views import activity_log_list, system_logs_view
+        from dashboard.report_views import report_list_create
+
+        self.assertEqual(resolve("/api/reports/").func, report_list_create)
+        self.assertEqual(resolve("/api/activity-logs/").func, activity_log_list)
+        self.assertEqual(resolve("/api/system-logs/").func, system_logs_view)
+
+        non_admin_user = SimpleNamespace(
+            is_authenticated=True,
+            is_active=True,
+            is_superuser=False,
+            groups=SimpleNamespace(filter=lambda **_kwargs: SimpleNamespace(exists=lambda: False)),
+        )
+        req = self.factory.get("/api/system-logs/")
+        force_authenticate(req, user=non_admin_user)
+        resp = system_logs_view(req)
+        self.assertEqual(resp.status_code, 403)
+
+    def test_security_hardening_permissions_headers_and_login_ratelimit(self):
+        import json
+        from django.http import HttpResponse
+        from config.middleware import SecurityHeadersMiddleware
+        from data_management.views import ImportWilayahCSVAPIView, WilayahListAPIView
+        from authentication.views import login_view
+
+        anon_req = self.factory.get("/api/wilayah/")
+        self.assertIn(WilayahListAPIView.as_view()(anon_req).status_code, (401, 403))
+
+        anon_import = self.factory.post("/api/import/wilayah/")
+        self.assertIn(ImportWilayahCSVAPIView.as_view()(anon_import).status_code, (401, 403))
+
+        middleware = SecurityHeadersMiddleware(lambda _req: HttpResponse("ok"))
+        auth_resp = middleware(self.factory.get("/api/auth/me/"))
+        self.assertEqual(auth_resp["X-Content-Type-Options"], "nosniff")
+        self.assertIn("geolocation=()", auth_resp["Permissions-Policy"])
+        self.assertIn("no-store", auth_resp["Cache-Control"])
+
+        with patch("django.contrib.auth.models.User.objects.filter") as mock_filter:
+            mock_filter.return_value.first.return_value = None
+            for idx in range(10):
+                req = self.factory.post(
+                    "/api/auth/login/",
+                    data=json.dumps({"email": "brute@dumai.go.id", "password": "wrong"}),
+                    content_type="application/json",
+                )
+                req._dont_enforce_csrf_checks = True
+                r = login_view(req)
+                self.assertEqual(r.status_code, 401, f"Attempt {idx}")
+
+            blocked_req = self.factory.post(
+                "/api/auth/login/",
+                data=json.dumps({"email": "brute@dumai.go.id", "password": "wrong"}),
+                content_type="application/json",
+            )
+            blocked_req._dont_enforce_csrf_checks = True
+            blocked = login_view(blocked_req)
+            self.assertEqual(blocked.status_code, 429)
+
+    def test_geo_kecamatan_returns_feature_collection(self):
+        resp = dashboard_views.geo_kecamatan(self._auth_get("/api/geo/kecamatan"))
+        self.assertEqual(resp.status_code, 200)
+        payload = resp.json() if hasattr(resp, "json") else __import__("json").loads(resp.content)
+        self.assertEqual(payload.get("type"), "FeatureCollection")
+        self.assertEqual(len(payload.get("features", [])), 7)

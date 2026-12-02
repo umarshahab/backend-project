@@ -1,11 +1,15 @@
+import json
+from math import sqrt
+from pathlib import Path
+
+from django.conf import settings
 from django.core.cache import cache
-from django.http import JsonResponse
 from django.db import connection
+from django.http import JsonResponse
 from rest_framework.decorators import api_view, permission_classes
 from rest_framework.permissions import IsAuthenticated
-from math import sqrt
 
-REGIONAL_DATA_CACHE_KEY = "dashboard:regional_data:v1"
+REGIONAL_DATA_CACHE_KEY = "dashboard:regional_data:v2"
 REGIONAL_DATA_CACHE_TTL = 60
 
 
@@ -24,11 +28,25 @@ def number(value):
     return float(value or 0)
 
 
+def _min_max_norm(values):
+    if not values:
+        return []
+    lo, hi = min(values), max(values)
+    if hi == lo:
+        return [0.0 for _ in values]
+    return [(v - lo) / (hi - lo) for v in values]
+
+
 def get_regional_data():
     """
-    Mengambil data berdasarkan kecamatan dalam satu query teragregasi
-    agar JOIN tidak menyebabkan data terhitung berulang dan meminimalkan
-    round-trip database.
+    Mengambil agregat lintas sektor per kecamatan (7 kecamatan) dalam satu query CTE:
+    - Kependudukan (penduduk_jenis_kelamin)
+    - Bantuan Sosial (bantuan_sosial)
+    - Disabilitas (disabilitas)
+    - Tenaga Kerja (pekerjaan_penduduk)
+    - Pendidikan SD-SMP (sekolah + kerusakan_sarana_pendidikan)
+    - Fasilitas Kesehatan & Imunisasi (fasilitas_kesehatan + imunisasi)
+    Sekaligus menghitung skor Weighted Sum Model (WSM) dan peringkat prioritas wilayah.
     """
 
     cached = cache.get(REGIONAL_DATA_CACHE_KEY)
@@ -54,6 +72,22 @@ def get_regional_data():
             FROM bantuan_sosial
             GROUP BY kode_wilayah
         ),
+        disab AS (
+            SELECT
+                kode_wilayah,
+                COALESCE(SUM(grand_total), 0) AS disabilitas
+            FROM disabilitas
+            GROUP BY kode_wilayah
+        ),
+        kerja AS (
+            SELECT
+                kode_wilayah,
+                COALESCE(SUM(jumlah), 0) AS tenaga_kerja_total,
+                COALESCE(SUM(CASE WHEN kategori_pekerjaan = 'Belum/Tidak Bekerja' THEN jumlah ELSE 0 END), 0) AS belum_bekerja,
+                COALESCE(SUM(CASE WHEN kategori_pekerjaan NOT IN ('Belum/Tidak Bekerja', 'Pelajar/Mahasiswa', 'Pensiunan') THEN jumlah ELSE 0 END), 0) AS bekerja
+            FROM pekerjaan_penduduk
+            GROUP BY kode_wilayah
+        ),
         health AS (
             SELECT
                 kode_wilayah,
@@ -66,13 +100,37 @@ def get_regional_data():
             FROM fasilitas_kesehatan
             GROUP BY kode_wilayah
         ),
-        school AS (
+        imun AS (
             SELECT
                 kode_wilayah,
+                COALESCE(SUM(total_bayi_terimunisasi), 0) AS total_bayi_terimunisasi
+            FROM imunisasi
+            GROUP BY kode_wilayah
+        ),
+        school AS (
+            SELECT
+                LEFT(kode_wilayah, 6) AS kode_kecamatan,
                 COUNT(*) AS jumlah_sekolah,
+                COUNT(*) FILTER (WHERE UPPER(TRIM(jenjang_pendidikan)) IN ('SD', 'SMP')) AS jumlah_sekolah_sd_smp,
                 COALESCE(SUM(peserta_didik), 0) AS peserta_didik
             FROM sekolah
-            GROUP BY kode_wilayah
+            WHERE kode_wilayah IS NOT NULL
+            GROUP BY LEFT(kode_wilayah, 6)
+        ),
+        kerusakan AS (
+            SELECT
+                LEFT(s.kode_wilayah, 6) AS kode_kecamatan,
+                COALESCE(SUM(COALESCE(k.ruang_kelas_baik, 0)), 0) AS ruang_baik,
+                COALESCE(SUM(
+                    COALESCE(k.ruang_kelas_rusak_ringan, 0)
+                    + COALESCE(k.ruang_kelas_rusak_sedang, 0)
+                    + COALESCE(k.ruang_kelas_rusak_berat, 0)
+                ), 0) AS ruang_rusak
+            FROM kerusakan_sarana_pendidikan k
+            INNER JOIN sekolah s ON TRIM(s.npsn) = TRIM(k.npsn)
+            WHERE k.tahun = 2025
+              AND UPPER(TRIM(s.jenjang_pendidikan)) IN ('SD', 'SMP')
+            GROUP BY LEFT(s.kode_wilayah, 6)
         )
         SELECT
             w.kode_wilayah,
@@ -83,19 +141,31 @@ def get_regional_data():
             COALESCE(bansos.pbi_jk, 0) AS pbi_jk,
             COALESCE(bansos.pkh, 0) AS pkh,
             COALESCE(bansos.sembako, 0) AS sembako,
+            COALESCE(disab.disabilitas, 0) AS disabilitas,
+            COALESCE(kerja.tenaga_kerja_total, 0) AS tenaga_kerja_total,
+            COALESCE(kerja.belum_bekerja, 0) AS belum_bekerja,
+            COALESCE(kerja.bekerja, 0) AS bekerja,
             COALESCE(health.rumah_sakit_umum, 0) AS rumah_sakit_umum,
             COALESCE(health.rumah_sakit_khusus, 0) AS rumah_sakit_khusus,
             COALESCE(health.puskesmas_rawat_inap, 0) AS puskesmas_rawat_inap,
             COALESCE(health.puskesmas_non_rawat_inap, 0) AS puskesmas_non_rawat_inap,
             COALESCE(health.klinik_pratama, 0) AS klinik_pratama,
             COALESCE(health.posyandu, 0) AS posyandu,
+            COALESCE(imun.total_bayi_terimunisasi, 0) AS total_bayi_terimunisasi,
             COALESCE(school.jumlah_sekolah, 0) AS jumlah_sekolah,
-            COALESCE(school.peserta_didik, 0) AS peserta_didik
+            COALESCE(school.jumlah_sekolah_sd_smp, 0) AS jumlah_sekolah_sd_smp,
+            COALESCE(school.peserta_didik, 0) AS peserta_didik,
+            COALESCE(kerusakan.ruang_baik, 0) AS ruang_baik,
+            COALESCE(kerusakan.ruang_rusak, 0) AS ruang_rusak
         FROM wilayah w
         LEFT JOIN pop ON pop.kode_wilayah = w.kode_wilayah
         LEFT JOIN bansos ON bansos.kode_wilayah = w.kode_wilayah
+        LEFT JOIN disab ON disab.kode_wilayah = w.kode_wilayah
+        LEFT JOIN kerja ON kerja.kode_wilayah = w.kode_wilayah
         LEFT JOIN health ON health.kode_wilayah = w.kode_wilayah
-        LEFT JOIN school ON school.kode_wilayah = w.kode_wilayah
+        LEFT JOIN imun ON imun.kode_wilayah = w.kode_wilayah
+        LEFT JOIN school ON school.kode_kecamatan = w.kode_wilayah
+        LEFT JOIN kerusakan ON kerusakan.kode_kecamatan = w.kode_wilayah
         WHERE w.tingkat_wilayah = 'KECAMATAN'
         ORDER BY w.nama_wilayah
     """)
@@ -107,14 +177,23 @@ def get_regional_data():
         pbi = number(item.get("pbi_jk"))
         pkh = number(item.get("pkh"))
         sembako = number(item.get("sembako"))
+        disabilitas = number(item.get("disabilitas"))
 
         # Akumulasi penerima program, bukan individu unik.
         total_bansos = pbi + pkh + sembako
+        rasio = (total_bansos / penduduk) * 100 if penduduk > 0 else 0
+        disabilitas_per_1000 = (disabilitas / penduduk) * 1000 if penduduk > 0 else 0
 
-        rasio = (
-            (total_bansos / penduduk) * 100
-            if penduduk > 0 else 0
-        )
+        kerja_total = number(item.get("tenaga_kerja_total"))
+        belum_bekerja = number(item.get("belum_bekerja"))
+        bekerja = number(item.get("bekerja"))
+        persen_belum_bekerja = (belum_bekerja / kerja_total) * 100 if kerja_total > 0 else 0
+        persen_bekerja = (bekerja / kerja_total) * 100 if kerja_total > 0 else 0
+
+        ruang_baik = number(item.get("ruang_baik"))
+        ruang_rusak = number(item.get("ruang_rusak"))
+        total_ruang = ruang_baik + ruang_rusak
+        persen_rusak_sd_smp = (ruang_rusak / total_ruang) * 100 if total_ruang > 0 else 0
 
         total_fasilitas = sum([
             number(item.get("rumah_sakit_umum")),
@@ -137,13 +216,50 @@ def get_regional_data():
             "sembako": sembako,
             "total_bansos": total_bansos,
             "miskin": total_bansos,
+            "disabilitas": disabilitas,
+            "disabilitas_per_1000": round(disabilitas_per_1000, 2),
             "persentase": round(rasio, 2),
             "rasio_penerima_bansos": round(rasio, 2),
+            "tenaga_kerja_total": kerja_total,
+            "belum_bekerja": belum_bekerja,
+            "bekerja": bekerja,
+            "persen_belum_bekerja": round(persen_belum_bekerja, 2),
+            "persen_bekerja": round(persen_bekerja, 2),
             "jumlah_fasilitas_kesehatan": total_fasilitas,
+            "total_bayi_terimunisasi": number(item.get("total_bayi_terimunisasi")),
             "jumlah_sekolah": number(item.get("jumlah_sekolah")),
+            "jumlah_sekolah_sd_smp": number(item.get("jumlah_sekolah_sd_smp")),
             "peserta_didik": number(item.get("peserta_didik")),
-            "kategori": "Rasio tinggi" if rasio >= 10 else "Rasio rendah",
+            "ruang_rusak_sd_smp": ruang_rusak,
+            "total_ruang_sd_smp": total_ruang,
+            "persen_rusak_sd_smp": round(persen_rusak_sd_smp, 2),
         })
+
+    # Hitung skor Weighted Sum Model (WSM) untuk peringkat prioritas wilayah (perhitungan).
+    if result:
+        n_bansos = _min_max_norm([r["rasio_penerima_bansos"] for r in result])
+        n_kerja = _min_max_norm([r["persen_belum_bekerja"] for r in result])
+        n_sd = _min_max_norm([r["persen_rusak_sd_smp"] for r in result])
+        n_disab = _min_max_norm([r["disabilitas_per_1000"] for r in result])
+
+        for idx, row in enumerate(result):
+            wsm = (
+                0.30 * n_bansos[idx]
+                + 0.25 * n_kerja[idx]
+                + 0.25 * n_sd[idx]
+                + 0.20 * n_disab[idx]
+            ) * 100
+            row["skor_wsm"] = round(wsm, 2)
+
+        ranked = sorted(result, key=lambda r: (-r["skor_wsm"], -r["rasio_penerima_bansos"]))
+        for rank_idx, row in enumerate(ranked, start=1):
+            row["prioritas"] = rank_idx
+            if rank_idx <= 2:
+                row["kategori"] = "Tinggi"
+            elif rank_idx <= 5:
+                row["kategori"] = "Sedang"
+            else:
+                row["kategori"] = "Rendah"
 
     cache.set(REGIONAL_DATA_CACHE_KEY, result, REGIONAL_DATA_CACHE_TTL)
 
@@ -183,70 +299,60 @@ def dashboard_summary(request):
     total_pbi = sum(row["pbi_jk"] for row in data)
     total_pkh = sum(row["pkh"] for row in data)
     total_sembako = sum(row["sembako"] for row in data)
+    total_bansos = total_pbi + total_pkh + total_sembako
     total_fasilitas = sum(row["jumlah_fasilitas_kesehatan"] for row in data)
     total_sekolah = sum(row["jumlah_sekolah"] for row in data)
+    total_peserta_didik = sum(row["peserta_didik"] for row in data)
+    total_kerja = sum(row["tenaga_kerja_total"] for row in data)
+    total_bekerja = sum(row["bekerja"] for row in data)
+    total_belum_bekerja = sum(row["belum_bekerja"] for row in data)
+    persen_bekerja = (total_bekerja / total_kerja * 100) if total_kerja > 0 else 0
+    persen_belum_bekerja = (total_belum_bekerja / total_kerja * 100) if total_kerja > 0 else 0
+    total_ruang_rusak = sum(row["ruang_rusak_sd_smp"] for row in data)
+    total_ruang = sum(row["total_ruang_sd_smp"] for row in data)
+    persen_rusak_sd_smp = (total_ruang_rusak / total_ruang * 100) if total_ruang > 0 else 0
 
     return JsonResponse({
         "kpi": [
             {
-                "id": "penduduk",
+                "id": "bansos",
                 "icon": "users",
-                "color": "blue",
-                "title": "Jumlah Penduduk",
-                "value": total_penduduk,
-                "change": None,
-                "changeType": "neutral",
-                "changeLabel": "Data penduduk",
-            },
-            {
-                "id": "pbi-jk",
-                "icon": "heart-handshake",
                 "color": "rose",
-                "title": "Penerima PBI-JK",
-                "value": total_pbi,
-                "change": None,
+                "title": "Penerima Bansos",
+                "value": f"{int(total_bansos):,}".replace(",", "."),
+                "change": f"{(total_bansos / total_penduduk * 100):.1f}%".replace(".", ",") if total_penduduk else None,
                 "changeType": "neutral",
-                "changeLabel": "Data program",
+                "changeLabel": "PBI-JK, PKH & Sembako",
             },
             {
-                "id": "pkh",
-                "icon": "hand-coins",
+                "id": "pendidikan",
+                "icon": "book-open",
+                "color": "blue",
+                "title": "Pendidikan (SD–SMP)",
+                "value": f"{int(total_peserta_didik):,}".replace(",", "."),
+                "change": f"{persen_rusak_sd_smp:.1f}%".replace(".", ","),
+                "changeType": "negative" if persen_rusak_sd_smp > 50 else "neutral",
+                "changeLabel": f"Ruang kelas SD–SMP rusak ({int(total_sekolah)} sekolah)",
+            },
+            {
+                "id": "tenaga-kerja",
+                "icon": "briefcase",
+                "color": "emerald",
+                "title": "Tenaga Kerja",
+                "value": f"{persen_bekerja:.1f}%".replace(".", ","),
+                "change": f"{int(total_bekerja):,}".replace(",", "."),
+                "changeType": "positive",
+                "changeLabel": f"Bekerja • {persen_belum_bekerja:.1f}%".replace(".", ",") + " belum/tidak bekerja",
+            },
+            {
+                "id": "kesehatan",
+                "icon": "heart",
                 "color": "amber",
-                "title": "Penerima PKH",
-                "value": total_pkh,
-                "change": None,
+                "title": "Kesehatan",
+                "value": f"{int(total_fasilitas):,}".replace(",", "."),
+                "change": f"{len(data)} Kec",
                 "changeType": "neutral",
-                "changeLabel": "Data program",
-            },
-            {
-                "id": "sembako",
-                "icon": "shopping-basket",
-                "color": "green",
-                "title": "Penerima Sembako",
-                "value": total_sembako,
-                "change": None,
-                "changeType": "neutral",
-                "changeLabel": "Data program",
-            },
-            {
-                "id": "fasilitas",
-                "icon": "hospital",
-                "color": "purple",
-                "title": "Fasilitas Kesehatan",
-                "value": total_fasilitas,
-                "change": None,
-                "changeType": "neutral",
-                "changeLabel": "Data fasilitas",
-            },
-            {
-                "id": "sekolah",
-                "icon": "school",
-                "color": "cyan",
-                "title": "Jumlah Sekolah",
-                "value": total_sekolah,
-                "change": None,
-                "changeType": "neutral",
-                "changeLabel": "Data pendidikan",
+                "changeLabel": "Total fasilitas kesehatan aktif",
             },
         ],
         "total_penduduk": total_penduduk,
@@ -255,6 +361,10 @@ def dashboard_summary(request):
         "total_penerima_sembako": total_sembako,
         "total_fasilitas_kesehatan": total_fasilitas,
         "total_sekolah": total_sekolah,
+        "total_tenaga_kerja_bekerja": total_bekerja,
+        "total_tenaga_kerja_belum_bekerja": total_belum_bekerja,
+        "persen_bekerja": round(persen_bekerja, 2),
+        "persen_belum_bekerja": round(persen_belum_bekerja, 2),
         "jumlah_kecamatan": len(data),
     })
 
@@ -262,54 +372,71 @@ def dashboard_summary(request):
 @api_view(["GET"])
 @permission_classes([IsAuthenticated])
 def dashboard_trend(request):
-    rows = fetch_all("""
+    data = get_regional_data()
+    pop_rows = fetch_all("""
         SELECT
             COALESCE(SUM(jumlah_202302), 0) AS penduduk_202302,
-            COALESCE(SUM(jumlah_202401), 0) AS penduduk_202401,
-            COALESCE(SUM(laki_laki_202302), 0) AS laki_202302,
-            COALESCE(SUM(laki_laki_202401), 0) AS laki_202401,
-            COALESCE(SUM(perempuan_202302), 0) AS perempuan_202302,
-            COALESCE(SUM(perempuan_202401), 0) AS perempuan_202401
+            COALESCE(SUM(jumlah_202401), 0) AS penduduk_202401
         FROM pertumbuhan_penduduk
     """)
+    pop_row = pop_rows[0] if pop_rows else {}
+    total_2023 = number(pop_row.get("penduduk_202302"))
+    total_2024 = number(pop_row.get("penduduk_202401"))
+    pop_pct = ((total_2024 - total_2023) / total_2023 * 100) if total_2023 > 0 else 0
 
-    row = rows[0] if rows else {}
+    ordered = sorted(data, key=lambda r: r["prioritas"])
+    labels = [row["nama"].title() for row in ordered]
 
-    total_2023 = number(row.get("penduduk_202302"))
-    total_2024 = number(row.get("penduduk_202401"))
-
-    difference = total_2024 - total_2023
-    percentage = (
-        (difference / total_2023) * 100
-        if total_2023 > 0 else 0
-    )
+    avg_bansos = sum(r["rasio_penerima_bansos"] for r in data) / len(data) if data else 0
+    avg_sd = sum(r["persen_rusak_sd_smp"] for r in data) / len(data) if data else 0
+    avg_belum_kerja = sum(r["persen_belum_bekerja"] for r in data) / len(data) if data else 0
+    total_imun = sum(r["total_bayi_terimunisasi"] for r in data)
 
     return JsonResponse({
-        "years": ["Februari 2023", "Januari 2024"],
+        "years": labels,
         "series": [
             {
-                "name": "Laki-laki",
-                "data": [
-                    number(row.get("laki_202302")),
-                    number(row.get("laki_202401")),
-                ],
-                "color": "#3B82F6",
+                "name": "Rasio Bansos (%)",
+                "data": [row["rasio_penerima_bansos"] for row in ordered],
+                "color": "#2160A6",
             },
             {
-                "name": "Perempuan",
-                "data": [
-                    number(row.get("perempuan_202302")),
-                    number(row.get("perempuan_202401")),
-                ],
-                "color": "#EC4899",
+                "name": "Kerusakan SD–SMP (%)",
+                "data": [row["persen_rusak_sd_smp"] for row in ordered],
+                "color": "#F59E0B",
+            },
+            {
+                "name": "Belum/Tidak Bekerja (%)",
+                "data": [row["persen_belum_bekerja"] for row in ordered],
+                "color": "#10B981",
+            },
+            {
+                "name": "Skor Prioritas WSM",
+                "data": [row["skor_wsm"] for row in ordered],
+                "color": "#EF4444",
             },
         ],
         "summary": [
             {
-                "name": "Jumlah Penduduk",
-                "direction": "up" if difference > 0 else "down" if difference < 0 else "stable",
-                "label": f"{percentage:+.2f}% dibanding Februari 2023",
-            }
+                "name": "Bansos & Sosial",
+                "direction": "up" if avg_bansos >= 20 else "down",
+                "label": f"Rata-rata {avg_bansos:.1f}% dari penduduk".replace(".", ","),
+            },
+            {
+                "name": "Pendidikan (SD–SMP)",
+                "direction": "up" if avg_sd >= 40 else "down",
+                "label": f"Rata-rata rusak {avg_sd:.1f}%".replace(".", ","),
+            },
+            {
+                "name": "Tenaga Kerja",
+                "direction": "up" if avg_belum_kerja >= 40 else "down",
+                "label": f"Belum bekerja {avg_belum_kerja:.1f}%".replace(".", ","),
+            },
+            {
+                "name": "Kesehatan & Penduduk",
+                "direction": "up" if pop_pct >= 0 else "down",
+                "label": f"Penduduk {pop_pct:+.2f}% • {int(total_imun):,} imunisasi".replace(",", "."),
+            },
         ],
         "total_2023": total_2023,
         "total_2024": total_2024,
@@ -322,13 +449,13 @@ def dashboard_correlation(request):
     data = get_regional_data()
 
     variables = {
+        "Pendidikan (Rusak SD–SMP)": [row["persen_rusak_sd_smp"] for row in data],
+        "Tenaga Kerja (Belum Bekerja)": [row["persen_belum_bekerja"] for row in data],
+        "Kesehatan (Faskes)": [row["jumlah_fasilitas_kesehatan"] for row in data],
         "Jumlah Penduduk": [row["penduduk"] for row in data],
-        "Akumulasi Penerima Program Bansos": [row["total_bansos"] for row in data],
-        "Fasilitas Kesehatan": [row["jumlah_fasilitas_kesehatan"] for row in data],
-        "Jumlah Sekolah": [row["jumlah_sekolah"] for row in data],
     }
 
-    target = variables["Akumulasi Penerima Program Bansos"]
+    target = [row["rasio_penerima_bansos"] for row in data]
 
     matrix = []
 
@@ -336,15 +463,17 @@ def dashboard_correlation(request):
         score = pearson_correlation(values, target)
         matrix.append({
             "variable": name,
-            "score": round(score, 3),
+            "score": f"{score:+.2f}",
+            "numeric_score": round(score, 3),
         })
 
     highest = max(
         matrix,
-        key=lambda item: abs(item["score"])
+        key=lambda item: abs(item["numeric_score"])
     ) if matrix else {
         "variable": "Belum tersedia",
-        "score": 0,
+        "score": "0.00",
+        "numeric_score": 0,
     }
 
     return JsonResponse({
@@ -352,8 +481,8 @@ def dashboard_correlation(request):
         "highest": {
             **highest,
             "description": (
-                "Korelasi dihitung dari data antar kecamatan. "
-                "Korelasi menunjukkan hubungan statistik, bukan sebab-akibat."
+                "Korelasi Pearson antar-kecamatan terhadap rasio pencatatan penerima BANSOS. "
+                "Menunjukkan hubungan statistik, bukan hubungan sebab-akibat."
             ),
         },
     })
@@ -364,23 +493,21 @@ def dashboard_correlation(request):
 def dashboard_top_insight(request):
     data = get_regional_data()
 
-    valid = [row for row in data if row["penduduk"] > 0]
-
-    if not valid:
+    if not data:
         return JsonResponse({
             "title": "Data belum tersedia",
-            "text": "Belum ada data penduduk dan bantuan sosial pada tingkat kecamatan yang dapat dibandingkan.",
+            "text": "Belum ada data sektoral pada tingkat kecamatan yang dapat dibandingkan.",
         })
 
-    highest = max(valid, key=lambda row: row["rasio_penerima_bansos"])
+    top_wsm = min(data, key=lambda row: row["prioritas"])
 
     return JsonResponse({
-        "title": f"Rasio penerima program tertinggi: {highest['nama']}",
+        "title": f"Top Insight • Prioritas Wilayah #1 (WSM): {top_wsm['nama']}",
         "text": (
-            f"{highest['nama']} memiliki rasio akumulasi penerima program "
-            f"bantuan sosial sebesar {highest['rasio_penerima_bansos']:.2f}% "
-            f"terhadap jumlah penduduk. Angka ini merupakan rasio penerima "
-            f"program, bukan persentase penduduk miskin."
+            f"Kecamatan {top_wsm['nama']} mencatat skor prioritas WSM tertinggi ({top_wsm['skor_wsm']:.1f}) "
+            f"dengan rasio pencatatan BANSOS {top_wsm['rasio_penerima_bansos']:.1f}%, "
+            f"belum/tidak bekerja {top_wsm['persen_belum_bekerja']:.1f}%, dan kerusakan SD–SMP {top_wsm['persen_rusak_sd_smp']:.1f}%. "
+            f"Model AI K-Means mengelompokkan 11 kelurahan ke C1 (BANSOS/disabilitas di atas prediksi penduduk) dan 25 ke C2."
         ),
     })
 
@@ -389,41 +516,37 @@ def dashboard_top_insight(request):
 @permission_classes([IsAuthenticated])
 def dashboard_recommendations(request):
     data = get_regional_data()
-    valid = [row for row in data if row["penduduk"] > 0]
 
-    if not valid:
+    if not data:
         return JsonResponse([], safe=False)
 
-    highest_ratio = max(valid, key=lambda row: row["rasio_penerima_bansos"])
-    lowest_ratio = min(valid, key=lambda row: row["rasio_penerima_bansos"])
-    highest_population = max(valid, key=lambda row: row["penduduk"])
+    top_kerja = max(data, key=lambda row: row["persen_belum_bekerja"])
+    top_sd = max(data, key=lambda row: row["persen_rusak_sd_smp"])
+    top_bansos = max(data, key=lambda row: row["rasio_penerima_bansos"])
 
     recommendations = [
         {
             "number": 1,
-            "title": "Perhatikan persebaran penerima bantuan",
+            "title": "Perluas peluang ketenagakerjaan",
             "description": (
-                f"Lakukan peninjauan data program bantuan sosial di "
-                f"{highest_ratio['nama']}, yang memiliki rasio penerima "
-                f"program tertinggi."
+                f"Prioritaskan pelatihan kerja dan penyerapan tenaga kerja di {top_kerja['nama']} "
+                f"(proporsi belum/tidak bekerja {top_kerja['persen_belum_bekerja']:.1f}%)."
             ),
         },
         {
             "number": 2,
-            "title": "Validasi data penerima program",
+            "title": "Perkuat rehabilitasi sarana SD–SMP",
             "description": (
-                "Periksa kemungkinan penerima yang tercatat pada lebih dari "
-                "satu program sebelum menggunakan akumulasi sebagai jumlah individu."
+                f"Verifikasi kondisi ruang kelas SD–SMP di {top_sd['nama']} "
+                f"(tingkat kerusakan {top_sd['persen_rusak_sd_smp']:.1f}%) bersama Dinas Pendidikan."
             ),
         },
         {
             "number": 3,
-            "title": "Perbarui dan evaluasi data wilayah",
+            "title": "Validasi data bansos & layanan kesehatan",
             "description": (
-                f"Prioritaskan pemutakhiran data penduduk di "
-                f"{highest_population['nama']} dan bandingkan dengan "
-                f"wilayah yang memiliki rasio penerima program lebih rendah, "
-                f"seperti {lowest_ratio['nama']}."
+                f"Evaluasi pencatatan PBI-JK, PKH, dan Sembako di {top_bansos['nama']} "
+                f"(rasio {top_bansos['rasio_penerima_bansos']:.1f}%) serta pemantauan kesehatan kota."
             ),
         },
     ]
@@ -438,9 +561,38 @@ def dashboard_map(request):
 
     return JsonResponse({
         "wilayah": data,
-        "indikator": "rasio_penerima_bansos",
+        "indikator": "skor_wsm",
         "keterangan": (
-            "Rasio akumulasi penerima PBI-JK, PKH, dan sembako "
-            "terhadap jumlah penduduk. Bukan persentase penduduk miskin."
+            "Peta sebaran peringkat prioritas wilayah berbasis perhitungan Weighted Sum Model (WSM) "
+            "dari rasio BANSOS, tenaga kerja (belum/tidak bekerja), kerusakan SD–SMP, dan disabilitas."
         ),
     })
+
+
+GEO_CACHE_KEY = "dashboard:geo_kecamatan:v1"
+
+
+@api_view(["GET"])
+@permission_classes([IsAuthenticated])
+def geo_kecamatan(request):
+    """Menyajikan batas wilayah GeoJSON 7 kecamatan Kota Dumai."""
+    cached = cache.get(GEO_CACHE_KEY)
+    if cached is not None:
+        return JsonResponse(cached)
+
+    candidates = [
+        Path(settings.BASE_DIR).parent / "frontend" / "public" / "geo" / "dumai-kecamatan.geojson",
+        Path(settings.BASE_DIR) / "static" / "geo" / "dumai-kecamatan.geojson",
+    ]
+    geojson_path = next((p for p in candidates if p.exists()), None)
+    if geojson_path is None:
+        return JsonResponse(
+            {"detail": "Berkas GeoJSON kecamatan Kota Dumai tidak ditemukan."},
+            status=404,
+        )
+
+    with geojson_path.open("r", encoding="utf-8") as fp:
+        data = json.load(fp)
+
+    cache.set(GEO_CACHE_KEY, data, timeout=3600)
+    return JsonResponse(data)

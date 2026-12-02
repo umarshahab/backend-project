@@ -125,6 +125,27 @@ export function RecommendationCard({
             </div>
           )}
 
+          {/* School-level damage preview for Infrastructure recommendations */}
+          {Array.isArray(item.detailSekolah) && item.detailSekolah.length > 0 && (
+            <div className="rounded-lg border border-amber-200/80 bg-amber-50/70 px-3 py-2 text-xs text-amber-900 space-y-1">
+              <div className="flex items-center justify-between gap-2 font-semibold">
+                <span>{item.detailSekolah.length} sekolah memiliki ruang kelas rusak</span>
+                <span className="shrink-0 text-amber-700">
+                  Maks {Number(item.detailSekolah[0]?.persen_rusak ?? 0).toFixed(1)}%
+                </span>
+              </div>
+              <p className="text-2xs text-amber-800 truncate">
+                {item.detailSekolah
+                  .slice(0, 3)
+                  .map((s) => `${s.nama_sekolah} (${Number(s.persen_rusak ?? 0).toFixed(1)}%)`)
+                  .join(', ')}
+                {item.detailSekolah.length > 3
+                  ? ` +${item.detailSekolah.length - 3} lainnya`
+                  : ''}
+              </p>
+            </div>
+          )}
+
           {/* Metadata Grid */}
           <div className="pt-2.5 border-t border-gray-100 grid grid-cols-1 sm:grid-cols-2 gap-x-3 gap-y-1.5 text-xs text-gray-500">
             {item.dampak && (

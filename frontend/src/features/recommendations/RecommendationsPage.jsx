@@ -83,6 +83,7 @@ export function RecommendationsPage() {
 
       return recommendationsApi.getAll(params)
     },
+    staleTime: 0,
   })
 
   // Generate recommendations from analysis
@@ -505,6 +506,24 @@ export function RecommendationsPage() {
  */
 function RecommendationDetailModal({ recommendation, onClose }) {
   const item = recommendation
+  const [schoolFilter, setSchoolFilter] = useState('')
+  const [jenjangFilter, setJenjangFilter] = useState('Semua')
+
+  const sekolahList = Array.isArray(item.detailSekolah) ? item.detailSekolah : []
+  const filteredSekolah = sekolahList.filter((s) => {
+    const matchJenjang =
+      jenjangFilter === 'Semua' ||
+      String(s.jenjang || '').toUpperCase() === jenjangFilter
+    const q = schoolFilter.trim().toLowerCase()
+    const matchQuery =
+      !q ||
+      String(s.nama_sekolah || '').toLowerCase().includes(q) ||
+      String(s.npsn || '').toLowerCase().includes(q)
+    return matchJenjang && matchQuery
+  })
+
+  const jumlahSd = sekolahList.filter((s) => String(s.jenjang).toUpperCase() === 'SD').length
+  const jumlahSmp = sekolahList.filter((s) => String(s.jenjang).toUpperCase() === 'SMP').length
 
   useEffect(() => {
     const handleKeyDown = (event) => {
@@ -621,6 +640,120 @@ function RecommendationDetailModal({ recommendation, onClose }) {
               </p>
             </div>
           </section>
+
+          {/* Daftar Sekolah Terdampak Kerusakan (Infrastruktur SD-SMP) */}
+          {sekolahList.length > 0 && (
+            <section className="space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h3 className="text-sm font-semibold text-gray-900">
+                    Rincian Sekolah dengan Kerusakan Ruang Kelas ({sekolahList.length} Sekolah)
+                  </h3>
+                  <p className="text-xs text-gray-500">
+                    SD: {jumlahSd} sekolah · SMP: {jumlahSmp} sekolah · Diurutkan dari persentase kerusakan tertinggi
+                  </p>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <div className="inline-flex rounded-lg border border-gray-200 bg-gray-50 p-0.5 text-xs">
+                    {['Semua', 'SD', 'SMP'].map((j) => (
+                      <button
+                        key={j}
+                        type="button"
+                        onClick={() => setJenjangFilter(j)}
+                        className={`rounded-md px-2.5 py-1 font-medium transition-colors ${
+                          jenjangFilter === j
+                            ? 'bg-white text-gray-900 shadow-xs'
+                            : 'text-gray-600 hover:text-gray-900'
+                        }`}
+                      >
+                        {j}
+                      </button>
+                    ))}
+                  </div>
+
+                  {sekolahList.length > 5 && (
+                    <input
+                      type="text"
+                      value={schoolFilter}
+                      onChange={(e) => setSchoolFilter(e.target.value)}
+                      placeholder="Cari nama sekolah / NPSN..."
+                      className="h-8 rounded-lg border border-gray-200 px-2.5 text-xs text-gray-700 placeholder:text-gray-400 focus:border-blue-500 focus:outline-none"
+                    />
+                  )}
+                </div>
+              </div>
+
+              <div className="max-h-72 overflow-auto rounded-xl border border-gray-200">
+                <table className="min-w-full divide-y divide-gray-200 text-left text-xs">
+                  <thead className="sticky top-0 bg-gray-50 text-gray-600">
+                    <tr>
+                      <th className="px-3 py-2.5 font-semibold">Sekolah</th>
+                      <th className="px-3 py-2.5 font-semibold">Jenjang</th>
+                      <th className="px-3 py-2.5 text-right font-semibold">Rusak / Total Ruang</th>
+                      <th className="px-3 py-2.5 text-right font-semibold">Rincian (R/S/B)</th>
+                      <th className="px-3 py-2.5 text-right font-semibold">% Kerusakan</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-gray-100 bg-white">
+                    {filteredSekolah.length === 0 ? (
+                      <tr>
+                        <td colSpan={5} className="px-3 py-4 text-center text-gray-500">
+                          Tidak ada sekolah yang cocok dengan filter.
+                        </td>
+                      </tr>
+                    ) : (
+                      filteredSekolah.map((sekolah, idx) => {
+                        const persen = Number(sekolah.persen_rusak ?? 0)
+                        const badgeClass =
+                          persen >= 50
+                            ? 'bg-red-50 text-red-700 border-red-200'
+                            : persen >= 25
+                            ? 'bg-amber-50 text-amber-700 border-amber-200'
+                            : 'bg-yellow-50 text-yellow-800 border-yellow-200'
+
+                        return (
+                          <tr
+                            key={`${sekolah.npsn || sekolah.nama_sekolah}-${idx}`}
+                            className="hover:bg-gray-50/70"
+                          >
+                            <td className="px-3 py-2.5">
+                              <div className="font-medium text-gray-900">
+                                {sekolah.nama_sekolah || '-'}
+                              </div>
+                              {sekolah.npsn && (
+                                <div className="text-[11px] text-gray-400">
+                                  NPSN: {sekolah.npsn}
+                                </div>
+                              )}
+                            </td>
+                            <td className="px-3 py-2.5">
+                              <span className="inline-flex rounded-md border border-blue-100 bg-blue-50 px-2 py-0.5 text-[11px] font-semibold text-blue-700">
+                                {sekolah.jenjang || '-'}
+                              </span>
+                            </td>
+                            <td className="px-3 py-2.5 text-right font-medium text-gray-800 tabular-nums">
+                              {sekolah.total_ruang_rusak ?? 0} / {sekolah.total_ruang_kelas ?? 0}
+                            </td>
+                            <td className="px-3 py-2.5 text-right text-gray-600 tabular-nums">
+                              {sekolah.rusak_ringan ?? 0} / {sekolah.rusak_sedang ?? 0} / {sekolah.rusak_berat ?? 0}
+                            </td>
+                            <td className="px-3 py-2.5 text-right">
+                              <span
+                                className={`inline-flex rounded-full border px-2 py-0.5 text-[11px] font-semibold tabular-nums ${badgeClass}`}
+                              >
+                                {persen.toFixed(2)}%
+                              </span>
+                            </td>
+                          </tr>
+                        )
+                      })
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </section>
+          )}
 
           {/* Metadata */}
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">

@@ -74,7 +74,8 @@ export function AreaTrendChart({ data, height = 260 }) {
         },
       },
       y: {
-        stacked: false,
+        stacked: true,
+        beginAtZero: true,
         grid: {
           color: '#F1F5F9',
         },

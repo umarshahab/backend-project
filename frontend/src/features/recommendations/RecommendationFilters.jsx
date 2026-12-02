@@ -31,7 +31,6 @@ export function RecommendationFilters({
     { label: 'Infrastruktur', value: 'Infrastruktur' },
     { label: 'Pendidikan', value: 'Pendidikan' },
     { label: 'Kesehatan', value: 'Kesehatan' },
-    { label: 'Ekonomi Kreatif', value: 'Ekonomi Kreatif' },
     { label: 'Kependudukan', value: 'Kependudukan' },
   ]
 

@@ -9,7 +9,7 @@ from django.core.cache import cache
 from django.db import transaction
 from rest_framework import generics, status
 from rest_framework.parsers import FormParser, MultiPartParser
-from rest_framework.permissions import AllowAny
+from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
@@ -23,6 +23,7 @@ from rest_framework.pagination import PageNumberPagination
 
 from .models import Category
 from .serializers import CategorySerializer
+from dashboard.audit import record_activity
 
 logger = logging.getLogger(__name__)
 
@@ -68,6 +69,15 @@ class CategoryListCreateAPIView(generics.ListCreateAPIView):
     permission_classes = [CategoryPermission]
     pagination_class = CategoryPagination
 
+    def perform_create(self, serializer):
+        obj = serializer.save()
+        record_activity(
+            self.request,
+            "menambahkan kategori data rumpun",
+            obj.name,
+            "Kategori",
+        )
+
 
 class CategoryDetailAPIView(generics.RetrieveUpdateDestroyAPIView):
     queryset = Category.objects.all()
@@ -76,10 +86,30 @@ class CategoryDetailAPIView(generics.RetrieveUpdateDestroyAPIView):
     authentication_classes = [SessionAuthentication]
     permission_classes = [CategoryPermission]
 
+    def perform_update(self, serializer):
+        obj = serializer.save()
+        record_activity(
+            self.request,
+            "memperbarui kategori data rumpun",
+            obj.name,
+            "Kategori",
+        )
+
+    def perform_destroy(self, instance):
+        name = instance.name
+        instance.delete()
+        record_activity(
+            self.request,
+            "menghapus kategori data rumpun",
+            name,
+            "Kategori",
+        )
+
 
 class WilayahListAPIView(generics.ListAPIView):
     serializer_class = WilayahSerializer
-    permission_classes = [AllowAny]
+    authentication_classes = [SessionAuthentication]
+    permission_classes = [IsAuthenticated]
     parser_classes = [MultiPartParser, FormParser]
 
     def get_queryset(self):
@@ -106,7 +136,8 @@ class WilayahListAPIView(generics.ListAPIView):
 
 
 class ImportWilayahCSVAPIView(APIView):
-    permission_classes = [AllowAny]
+    authentication_classes = [SessionAuthentication]
+    permission_classes = [CategoryPermission]
     parser_classes = [MultiPartParser, FormParser]
 
     MAX_FILE_SIZE = 5 * 1024 * 1024

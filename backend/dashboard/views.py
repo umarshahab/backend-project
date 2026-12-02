@@ -1,8 +1,12 @@
+from django.core.cache import cache
 from django.http import JsonResponse
 from django.db import connection
 from rest_framework.decorators import api_view, permission_classes
 from rest_framework.permissions import IsAuthenticated
 from math import sqrt
+
+REGIONAL_DATA_CACHE_KEY = "dashboard:regional_data:v1"
+REGIONAL_DATA_CACHE_TTL = 60
 
 
 def fetch_all(sql, params=None):
@@ -22,82 +26,87 @@ def number(value):
 
 def get_regional_data():
     """
-    Mengambil data berdasarkan kecamatan.
-    Setiap tabel diagregasi secara terpisah agar JOIN tidak
-    menyebabkan data terhitung berulang.
+    Mengambil data berdasarkan kecamatan dalam satu query teragregasi
+    agar JOIN tidak menyebabkan data terhitung berulang dan meminimalkan
+    round-trip database.
     """
 
-    wilayah = fetch_all("""
-        SELECT kode_wilayah, nama_wilayah
-        FROM wilayah
-        WHERE tingkat_wilayah = 'KECAMATAN'
-        ORDER BY nama_wilayah
-    """)
+    cached = cache.get(REGIONAL_DATA_CACHE_KEY)
+    if cached is not None:
+        return cached
 
-    population = fetch_all("""
+    rows = fetch_all("""
+        WITH pop AS (
+            SELECT
+                kode_wilayah,
+                COALESCE(SUM(jumlah), 0) AS penduduk,
+                COALESCE(SUM(laki_laki), 0) AS laki_laki,
+                COALESCE(SUM(perempuan), 0) AS perempuan
+            FROM penduduk_jenis_kelamin
+            GROUP BY kode_wilayah
+        ),
+        bansos AS (
+            SELECT
+                kode_wilayah,
+                COALESCE(SUM(jumlah_pbi_jk), 0) AS pbi_jk,
+                COALESCE(SUM(jumlah_bansos_pkh), 0) AS pkh,
+                COALESCE(SUM(jumlah_bansos_sembako), 0) AS sembako
+            FROM bantuan_sosial
+            GROUP BY kode_wilayah
+        ),
+        health AS (
+            SELECT
+                kode_wilayah,
+                COALESCE(SUM(rumah_sakit_umum), 0) AS rumah_sakit_umum,
+                COALESCE(SUM(rumah_sakit_khusus), 0) AS rumah_sakit_khusus,
+                COALESCE(SUM(puskesmas_rawat_inap), 0) AS puskesmas_rawat_inap,
+                COALESCE(SUM(puskesmas_non_rawat_inap), 0) AS puskesmas_non_rawat_inap,
+                COALESCE(SUM(klinik_pratama), 0) AS klinik_pratama,
+                COALESCE(SUM(posyandu), 0) AS posyandu
+            FROM fasilitas_kesehatan
+            GROUP BY kode_wilayah
+        ),
+        school AS (
+            SELECT
+                kode_wilayah,
+                COUNT(*) AS jumlah_sekolah,
+                COALESCE(SUM(peserta_didik), 0) AS peserta_didik
+            FROM sekolah
+            GROUP BY kode_wilayah
+        )
         SELECT
-            kode_wilayah,
-            COALESCE(SUM(jumlah), 0) AS penduduk,
-            COALESCE(SUM(laki_laki), 0) AS laki_laki,
-            COALESCE(SUM(perempuan), 0) AS perempuan
-        FROM penduduk_jenis_kelamin
-        GROUP BY kode_wilayah
+            w.kode_wilayah,
+            w.nama_wilayah,
+            COALESCE(pop.penduduk, 0) AS penduduk,
+            COALESCE(pop.laki_laki, 0) AS laki_laki,
+            COALESCE(pop.perempuan, 0) AS perempuan,
+            COALESCE(bansos.pbi_jk, 0) AS pbi_jk,
+            COALESCE(bansos.pkh, 0) AS pkh,
+            COALESCE(bansos.sembako, 0) AS sembako,
+            COALESCE(health.rumah_sakit_umum, 0) AS rumah_sakit_umum,
+            COALESCE(health.rumah_sakit_khusus, 0) AS rumah_sakit_khusus,
+            COALESCE(health.puskesmas_rawat_inap, 0) AS puskesmas_rawat_inap,
+            COALESCE(health.puskesmas_non_rawat_inap, 0) AS puskesmas_non_rawat_inap,
+            COALESCE(health.klinik_pratama, 0) AS klinik_pratama,
+            COALESCE(health.posyandu, 0) AS posyandu,
+            COALESCE(school.jumlah_sekolah, 0) AS jumlah_sekolah,
+            COALESCE(school.peserta_didik, 0) AS peserta_didik
+        FROM wilayah w
+        LEFT JOIN pop ON pop.kode_wilayah = w.kode_wilayah
+        LEFT JOIN bansos ON bansos.kode_wilayah = w.kode_wilayah
+        LEFT JOIN health ON health.kode_wilayah = w.kode_wilayah
+        LEFT JOIN school ON school.kode_wilayah = w.kode_wilayah
+        WHERE w.tingkat_wilayah = 'KECAMATAN'
+        ORDER BY w.nama_wilayah
     """)
-
-    assistance = fetch_all("""
-        SELECT
-            kode_wilayah,
-            COALESCE(SUM(jumlah_pbi_jk), 0) AS pbi_jk,
-            COALESCE(SUM(jumlah_bansos_pkh), 0) AS pkh,
-            COALESCE(SUM(jumlah_bansos_sembako), 0) AS sembako
-        FROM bantuan_sosial
-        GROUP BY kode_wilayah
-    """)
-
-    facilities = fetch_all("""
-        SELECT
-            kode_wilayah,
-            COALESCE(SUM(rumah_sakit_umum), 0) AS rumah_sakit_umum,
-            COALESCE(SUM(rumah_sakit_khusus), 0) AS rumah_sakit_khusus,
-            COALESCE(SUM(puskesmas_rawat_inap), 0) AS puskesmas_rawat_inap,
-            COALESCE(SUM(puskesmas_non_rawat_inap), 0) AS puskesmas_non_rawat_inap,
-            COALESCE(SUM(klinik_pratama), 0) AS klinik_pratama,
-            COALESCE(SUM(posyandu), 0) AS posyandu
-        FROM fasilitas_kesehatan
-        GROUP BY kode_wilayah
-    """)
-
-    schools = fetch_all("""
-        SELECT
-            kode_wilayah,
-            COUNT(*) AS jumlah_sekolah,
-            COALESCE(SUM(peserta_didik), 0) AS peserta_didik
-        FROM sekolah
-        GROUP BY kode_wilayah
-    """)
-
-    def to_map(rows):
-        return {row["kode_wilayah"]: row for row in rows}
-
-    population_map = to_map(population)
-    assistance_map = to_map(assistance)
-    facilities_map = to_map(facilities)
-    schools_map = to_map(schools)
 
     result = []
 
-    for item in wilayah:
-        kode = item["kode_wilayah"]
-
-        pop = population_map.get(kode, {})
-        bansos = assistance_map.get(kode, {})
-        health = facilities_map.get(kode, {})
-        school = schools_map.get(kode, {})
-
-        penduduk = number(pop.get("penduduk"))
-        pbi = number(bansos.get("pbi_jk"))
-        pkh = number(bansos.get("pkh"))
-        sembako = number(bansos.get("sembako"))
+    for item in rows:
+        penduduk = number(item.get("penduduk"))
+        pbi = number(item.get("pbi_jk"))
+        pkh = number(item.get("pkh"))
+        sembako = number(item.get("sembako"))
 
         # Akumulasi penerima program, bukan individu unik.
         total_bansos = pbi + pkh + sembako
@@ -108,21 +117,21 @@ def get_regional_data():
         )
 
         total_fasilitas = sum([
-            number(health.get("rumah_sakit_umum")),
-            number(health.get("rumah_sakit_khusus")),
-            number(health.get("puskesmas_rawat_inap")),
-            number(health.get("puskesmas_non_rawat_inap")),
-            number(health.get("klinik_pratama")),
-            number(health.get("posyandu")),
+            number(item.get("rumah_sakit_umum")),
+            number(item.get("rumah_sakit_khusus")),
+            number(item.get("puskesmas_rawat_inap")),
+            number(item.get("puskesmas_non_rawat_inap")),
+            number(item.get("klinik_pratama")),
+            number(item.get("posyandu")),
         ])
 
         result.append({
-            "kode_wilayah": kode,
+            "kode_wilayah": item["kode_wilayah"],
             "id": item["nama_wilayah"].lower().replace(" ", "-"),
             "nama": item["nama_wilayah"],
             "penduduk": penduduk,
-            "laki_laki": number(pop.get("laki_laki")),
-            "perempuan": number(pop.get("perempuan")),
+            "laki_laki": number(item.get("laki_laki")),
+            "perempuan": number(item.get("perempuan")),
             "pbi_jk": pbi,
             "pkh": pkh,
             "sembako": sembako,
@@ -131,10 +140,12 @@ def get_regional_data():
             "persentase": round(rasio, 2),
             "rasio_penerima_bansos": round(rasio, 2),
             "jumlah_fasilitas_kesehatan": total_fasilitas,
-            "jumlah_sekolah": number(school.get("jumlah_sekolah")),
-            "peserta_didik": number(school.get("peserta_didik")),
+            "jumlah_sekolah": number(item.get("jumlah_sekolah")),
+            "peserta_didik": number(item.get("peserta_didik")),
             "kategori": "Rasio tinggi" if rasio >= 10 else "Rasio rendah",
         })
+
+    cache.set(REGIONAL_DATA_CACHE_KEY, result, REGIONAL_DATA_CACHE_TTL)
 
     return result
 

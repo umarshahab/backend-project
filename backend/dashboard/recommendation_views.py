@@ -1831,29 +1831,13 @@ def simpan_rekomendasi(daftar):
 
 # GENERATE RECOMMENDATIONS
 
-@api_view(["POST"])
-@permission_classes([IsAuthenticated])
-def recommendation_generate(request):
+def jalankan_generator_rekomendasi():
     """
-    Generator rekomendasi multi-sektor.
-
-    Sumber:
-    1. Sosial - analisis outlier.
-    2. Infrastruktur - kerusakan ruang kelas SD.
-    3. Fasilitas kesehatan.
-    4. Imunisasi.
-    5. Kemiskinan - pemetaan bantuan sosial.
-    6. Kependudukan - perubahan jumlah penduduk.
-    7. Pendidikan - pemetaan sekolah dan peserta didik.
-    8. Kesehatan - data penyakit.
-    9. Sosial - data disabilitas.
-
-    Setiap generator berjalan independen.
-    Sektor yang gagal tidak membatalkan sektor lainnya.
+    Menjalankan seluruh generator rekomendasi lintas sektor
+    dan menyimpannya ke tabel dashboard_recommendation.
     """
 
     daftar_rekomendasi = []
-
     jumlah_outlier = 0
 
     jumlah_per_sektor = {
@@ -1871,327 +1855,85 @@ def recommendation_generate(request):
     kesalahan = []
 
     generator = [
-        (
-            "sosial",
-            "Sosial",
-            generate_rekomendasi_sosial,
-        ),
-        (
-            "infrastruktur",
-            "Infrastruktur Pendidikan",
-            generate_rekomendasi_infrastruktur,
-        ),
-        (
-            "fasilitas_kesehatan",
-            "Fasilitas Kesehatan",
-            generate_rekomendasi_fasilitas_kesehatan,
-        ),
-        (
-            "imunisasi",
-            "Imunisasi",
-            generate_rekomendasi_imunisasi,
-        ),
-        (
-            "kemiskinan",
-            "Kemiskinan",
-            generate_rekomendasi_kemiskinan,
-        ),
-        (
-            "kependudukan",
-            "Kependudukan",
-            generate_rekomendasi_kependudukan,
-        ),
-        (
-            "pendidikan",
-            "Pendidikan",
-            generate_rekomendasi_pendidikan,
-        ),
-        (
-            "penyakit",
-            "Penyakit",
-            generate_rekomendasi_penyakit,
-        ),
-        (
-            "disabilitas",
-            "Disabilitas",
-            generate_rekomendasi_disabilitas,
-        ),
+        ("sosial", "Sosial", generate_rekomendasi_sosial),
+        ("infrastruktur", "Infrastruktur Pendidikan", generate_rekomendasi_infrastruktur),
+        ("fasilitas_kesehatan", "Fasilitas Kesehatan", generate_rekomendasi_fasilitas_kesehatan),
+        ("imunisasi", "Imunisasi", generate_rekomendasi_imunisasi),
+        ("kemiskinan", "Kemiskinan", generate_rekomendasi_kemiskinan),
+        ("kependudukan", "Kependudukan", generate_rekomendasi_kependudukan),
+        ("pendidikan", "Pendidikan", generate_rekomendasi_pendidikan),
+        ("penyakit", "Penyakit", generate_rekomendasi_penyakit),
+        ("disabilitas", "Disabilitas", generate_rekomendasi_disabilitas),
     ]
 
-    # A. JALANKAN SEMUA GENERATOR
-
     for key, nama_sektor, fungsi in generator:
-
         try:
-
             hasil = fungsi()
-
-            # Generator sosial lama mengembalikan
-            # (daftar_rekomendasi, jumlah_outlier).
             if key == "sosial":
-
                 hasil, jumlah_outlier = hasil
-
             if hasil is None:
                 hasil = []
-
             daftar_rekomendasi.extend(hasil)
-
             jumlah_per_sektor[key] = len(hasil)
-
         except Exception as exc:
-
             kesalahan.append({
                 "sektor": nama_sektor,
                 "detail": str(exc),
             })
 
-    # B. SIMPAN DATABASE
-
-    jumlah_dibuat = 0
-    jumlah_diperbarui = 0
-
-    try:
-
-        with transaction.atomic():
-
-            hasil_simpan = simpan_rekomendasi(
-                daftar_rekomendasi
-            )
-
-            jumlah_dibuat = hasil_simpan["dibuat"]
-
-            jumlah_diperbarui = hasil_simpan["diperbarui"]
-
-    except Exception as exc:
-
-        return Response(
-            {
-                "success": False,
-                "detail": (
-                    "Gagal menyimpan rekomendasi ke database."
-                ),
-                "error": str(exc),
-            },
-            status=status.HTTP_500_INTERNAL_SERVER_ERROR,
-        )
-
-    # C. RESPONSE
+    with transaction.atomic():
+        hasil_simpan = simpan_rekomendasi(daftar_rekomendasi)
 
     berhasil = len(kesalahan) == 0
 
-    return Response(
-        {
-            "success": berhasil,
-
-            "message": (
-                "Seluruh sektor berhasil diproses."
-                if berhasil
-                else "Generator selesai dengan beberapa sektor gagal."
-            ),
-
-            "jumlah_temuan_outlier": jumlah_outlier,
-
-            "jumlah_rekomendasi": len(
-                daftar_rekomendasi
-            ),
-
-            "jumlah_rekomendasi_sosial": (
-                jumlah_per_sektor["sosial"]
-            ),
-
-            "jumlah_rekomendasi_infrastruktur": (
-                jumlah_per_sektor["infrastruktur"]
-            ),
-
-            "jumlah_rekomendasi_fasilitas_kesehatan": (
-                jumlah_per_sektor["fasilitas_kesehatan"]
-            ),
-
-            "jumlah_rekomendasi_imunisasi": (
-                jumlah_per_sektor["imunisasi"]
-            ),
-
-            "jumlah_rekomendasi_kemiskinan": (
-                jumlah_per_sektor["kemiskinan"]
-            ),
-
-            "jumlah_rekomendasi_kependudukan": (
-                jumlah_per_sektor["kependudukan"]
-            ),
-
-            "jumlah_rekomendasi_pendidikan": (
-                jumlah_per_sektor["pendidikan"]
-            ),
-
-            "jumlah_rekomendasi_penyakit": (
-                jumlah_per_sektor["penyakit"]
-            ),
-
-            "jumlah_rekomendasi_disabilitas": (
-                jumlah_per_sektor["disabilitas"]
-            ),
-
-            "dibuat": jumlah_dibuat,
-
-            "diperbarui": jumlah_diperbarui,
-
-            "kesalahan": kesalahan,
-        },
-        status=(
-            status.HTTP_200_OK
+    return {
+        "success": berhasil,
+        "message": (
+            "Seluruh sektor berhasil diproses."
             if berhasil
-            else status.HTTP_207_MULTI_STATUS
+            else "Generator selesai dengan beberapa sektor gagal."
         ),
-    )
+        "jumlah_temuan_outlier": jumlah_outlier,
+        "jumlah_rekomendasi": len(daftar_rekomendasi),
+        "jumlah_rekomendasi_sosial": jumlah_per_sektor["sosial"],
+        "jumlah_rekomendasi_infrastruktur": jumlah_per_sektor["infrastruktur"],
+        "jumlah_rekomendasi_fasilitas_kesehatan": jumlah_per_sektor["fasilitas_kesehatan"],
+        "jumlah_rekomendasi_imunisasi": jumlah_per_sektor["imunisasi"],
+        "jumlah_rekomendasi_kemiskinan": jumlah_per_sektor["kemiskinan"],
+        "jumlah_rekomendasi_kependudukan": jumlah_per_sektor["kependudukan"],
+        "jumlah_rekomendasi_pendidikan": jumlah_per_sektor["pendidikan"],
+        "jumlah_rekomendasi_penyakit": jumlah_per_sektor["penyakit"],
+        "jumlah_rekomendasi_disabilitas": jumlah_per_sektor["disabilitas"],
+        "dibuat": hasil_simpan["dibuat"],
+        "diperbarui": hasil_simpan["diperbarui"],
+        "kesalahan": kesalahan,
+    }
 
-    # A. SOSIAL
 
-    try:
-
-        hasil, jumlah_outlier = (
-            generate_rekomendasi_sosial()
-        )
-
-        daftar_rekomendasi.extend(hasil)
-
-        jumlah_per_sektor["sosial"] = len(hasil)
-
-    except Exception as exc:
-
-        kesalahan.append({
-            "sektor": "Sosial",
-            "detail": str(exc),
-        })
-
-    # B. INFRASTRUKTUR PENDIDIKAN
-
-    try:
-
-        hasil = generate_rekomendasi_infrastruktur()
-
-        daftar_rekomendasi.extend(hasil)
-
-        jumlah_per_sektor["infrastruktur"] = len(hasil)
-
-    except Exception as exc:
-
-        kesalahan.append({
-            "sektor": "Infrastruktur Pendidikan",
-            "detail": str(exc),
-        })
-
-    # C. FASILITAS KESEHATAN
+@api_view(["POST"])
+@permission_classes([IsAuthenticated])
+def recommendation_generate(request):
+    """
+    Generator rekomendasi multi-sektor.
+    """
 
     try:
-
-        hasil = (
-            generate_rekomendasi_fasilitas_kesehatan()
-        )
-
-        daftar_rekomendasi.extend(hasil)
-
-        jumlah_per_sektor["fasilitas_kesehatan"] = len(hasil)
-
+        hasil = jalankan_generator_rekomendasi()
     except Exception as exc:
-
-        kesalahan.append({
-            "sektor": "Fasilitas Kesehatan",
-            "detail": str(exc),
-        })
-
-    # D. IMUNISASI
-
-    try:
-
-        hasil = generate_rekomendasi_imunisasi()
-
-        daftar_rekomendasi.extend(hasil)
-
-        jumlah_per_sektor["imunisasi"] = len(hasil)
-
-    except Exception as exc:
-
-        kesalahan.append({
-            "sektor": "Imunisasi",
-            "detail": str(exc),
-        })
-
-    # E. SIMPAN DATABASE
-
-    jumlah_dibuat = 0
-    jumlah_diperbarui = 0
-
-    try:
-
-        with transaction.atomic():
-
-            hasil_simpan = simpan_rekomendasi(
-                daftar_rekomendasi
-            )
-
-            jumlah_dibuat = hasil_simpan["dibuat"]
-
-            jumlah_diperbarui = hasil_simpan["diperbarui"]
-
-    except Exception as exc:
-
         return Response(
             {
                 "success": False,
-                "detail": (
-                    "Gagal menyimpan rekomendasi ke database."
-                ),
+                "detail": "Gagal menyimpan rekomendasi ke database.",
                 "error": str(exc),
             },
             status=status.HTTP_500_INTERNAL_SERVER_ERROR,
         )
 
-    # F. RESPONSE
-
-    berhasil = len(kesalahan) == 0
-
     return Response(
-        {
-            "success": berhasil,
-
-            "message": (
-                "Seluruh sektor berhasil diproses."
-                if berhasil
-                else "Generator selesai dengan beberapa sektor gagal."
-            ),
-
-            "jumlah_temuan_outlier": jumlah_outlier,
-
-            "jumlah_rekomendasi": len(
-                daftar_rekomendasi
-            ),
-
-            "jumlah_rekomendasi_sosial": (
-                jumlah_per_sektor["sosial"]
-            ),
-
-            "jumlah_rekomendasi_infrastruktur": (
-                jumlah_per_sektor["infrastruktur"]
-            ),
-
-            "jumlah_rekomendasi_fasilitas_kesehatan": (
-                jumlah_per_sektor["fasilitas_kesehatan"]
-            ),
-
-            "jumlah_rekomendasi_imunisasi": (
-                jumlah_per_sektor["imunisasi"]
-            ),
-
-            "dibuat": jumlah_dibuat,
-
-            "diperbarui": jumlah_diperbarui,
-
-            "kesalahan": kesalahan,
-        },
+        hasil,
         status=(
             status.HTTP_200_OK
-            if berhasil
+            if hasil["success"]
             else status.HTTP_207_MULTI_STATUS
         ),
     )

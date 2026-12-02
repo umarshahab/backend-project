@@ -12,6 +12,17 @@ from .data_table_views import (
     DataTableAPIView,
     DataTableExportAPIView,
 )
+from .dataset_views import (
+    DatasetDeleteAPIView,
+    DatasetListAPIView,
+    DatasetManualInputAPIView,
+    DatasetMatchReportAPIView,
+    DatasetPreviewAPIView,
+    DatasetProcessAPIView,
+    DatasetSchemaAPIView,
+    DatasetSyncSidatinAPIView,
+    DatasetUploadAPIView,
+)
 
 urlpatterns = [
     path(
@@ -23,6 +34,53 @@ urlpatterns = [
         "import/wilayah/",
         ImportWilayahCSVAPIView.as_view(),
         name="import-wilayah-csv",
+    ),
+
+    # Pengolahan Dataset
+    path(
+        "datasets/",
+        DatasetListAPIView.as_view(),
+        name="dataset-list",
+    ),
+    path(
+        "datasets/schema/",
+        DatasetSchemaAPIView.as_view(),
+        name="dataset-schema",
+    ),
+    path(
+        "datasets/manual/",
+        DatasetManualInputAPIView.as_view(),
+        name="dataset-manual-input",
+    ),
+    path(
+        "datasets/upload",
+        DatasetUploadAPIView.as_view(),
+        name="dataset-upload",
+    ),
+    path(
+        "datasets/sync-sidatin",
+        DatasetSyncSidatinAPIView.as_view(),
+        name="dataset-sync-sidatin",
+    ),
+    path(
+        "datasets/<int:pk>/preview",
+        DatasetPreviewAPIView.as_view(),
+        name="dataset-preview",
+    ),
+    path(
+        "datasets/<int:pk>/match-report",
+        DatasetMatchReportAPIView.as_view(),
+        name="dataset-match-report",
+    ),
+    path(
+        "datasets/<int:pk>/process",
+        DatasetProcessAPIView.as_view(),
+        name="dataset-process",
+    ),
+    path(
+        "datasets/<int:pk>",
+        DatasetDeleteAPIView.as_view(),
+        name="dataset-delete",
     ),
 
     # Kategori Data

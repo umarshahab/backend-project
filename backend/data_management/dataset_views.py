@@ -1,0 +1,944 @@
+import csv
+import io
+import logging
+from decimal import Decimal, InvalidOperation
+
+from django.core.cache import cache
+from django.db import connection, transaction
+from django.utils import timezone
+from openpyxl import load_workbook
+from rest_framework import status
+from rest_framework.authentication import SessionAuthentication
+from rest_framework.parsers import FormParser, JSONParser, MultiPartParser
+from rest_framework.permissions import BasePermission
+from rest_framework.response import Response
+from rest_framework.views import APIView
+
+from dashboard.recommendation_views import jalankan_generator_rekomendasi
+
+from .data_table_views import DATASETS, FIELD_LABELS
+from .models import Category, DatasetUpload, Wilayah
+
+
+logger = logging.getLogger(__name__)
+
+
+class DatasetProcessingPermission(BasePermission):
+    """
+    Admin, Operator, dan superuser dapat mengunggah, menginput, dan memproses data.
+    Viewer hanya memiliki akses baca.
+    """
+
+    def has_permission(self, request, view):
+        user = request.user
+        if not user or not user.is_authenticated:
+            return False
+        if user.is_superuser:
+            return True
+
+        groups = set(user.groups.values_list("name", flat=True))
+        if request.method in ("GET", "HEAD", "OPTIONS"):
+            return bool(groups & {"Admin", "Operator", "Viewer"})
+        return bool(groups & {"Admin", "Operator"})
+
+
+# Spesifikasi kolom & kunci upsert setiap dataset yang dipetakan ke tabel Postgres.
+DATASET_INPUT_SPECS = {
+    "bantuan_sosial": {
+        "key_fields": ["kode_wilayah"],
+        "required_fields": ["kode_wilayah"],
+        "text_fields": ["kode_wilayah"],
+        "decimal_fields": [],
+        "wilayah_levels": ["KELURAHAN", "KECAMATAN"],
+        "default_wilayah_level": "KELURAHAN",
+        "manual_fields": [
+            "jumlah_pbi_jk",
+            "jumlah_bansos_pkh",
+            "jumlah_bansos_sembako",
+        ],
+    },
+    "disabilitas": {
+        "key_fields": ["kode_wilayah"],
+        "required_fields": ["kode_wilayah"],
+        "text_fields": ["kode_wilayah"],
+        "decimal_fields": [],
+        "wilayah_levels": ["KELURAHAN", "KECAMATAN"],
+        "default_wilayah_level": "KELURAHAN",
+        "manual_fields": [
+            "disabilitas_fisik",
+            "disabilitas_ganda_multi",
+            "disabilitas_intelektual",
+            "disabilitas_mental",
+            "disabilitas_sensorik_netra",
+            "disabilitas_sensorik_rungu",
+            "disabilitas_sensorik_wicara",
+            "grand_total",
+        ],
+    },
+    "penduduk_jenis_kelamin": {
+        "key_fields": ["kode_wilayah"],
+        "required_fields": ["kode_wilayah"],
+        "text_fields": ["kode_wilayah"],
+        "decimal_fields": [],
+        "wilayah_levels": ["KELURAHAN", "KECAMATAN", "KOTA"],
+        "default_wilayah_level": "KELURAHAN",
+        "manual_fields": [
+            "laki_laki",
+            "perempuan",
+            "jumlah",
+        ],
+    },
+    "pertumbuhan_penduduk": {
+        "key_fields": ["kode_wilayah"],
+        "required_fields": ["kode_wilayah"],
+        "text_fields": ["kode_wilayah"],
+        "decimal_fields": [
+            "laju_pertumbuhan_laki",
+            "laju_pertumbuhan_perempuan",
+            "laju_pertumbuhan_total",
+        ],
+        "wilayah_levels": ["KELURAHAN", "KECAMATAN", "KOTA"],
+        "default_wilayah_level": "KELURAHAN",
+        "manual_fields": [
+            "laki_laki_202302",
+            "perempuan_202302",
+            "jumlah_202302",
+            "laki_laki_202401",
+            "perempuan_202401",
+            "jumlah_202401",
+            "laju_pertumbuhan_laki",
+            "laju_pertumbuhan_perempuan",
+            "laju_pertumbuhan_total",
+        ],
+    },
+    "imunisasi": {
+        "key_fields": ["kode_wilayah"],
+        "required_fields": ["kode_wilayah"],
+        "text_fields": ["kode_wilayah"],
+        "decimal_fields": [],
+        "wilayah_levels": ["KECAMATAN", "KOTA"],
+        "default_wilayah_level": "KECAMATAN",
+        "manual_fields": [
+            "imunisasi_laki_laki",
+            "imunisasi_perempuan",
+            "total_bayi_terimunisasi",
+        ],
+    },
+    "fasilitas_kesehatan": {
+        "key_fields": ["kode_wilayah"],
+        "required_fields": ["kode_wilayah"],
+        "text_fields": ["kode_wilayah"],
+        "decimal_fields": [],
+        "wilayah_levels": ["KECAMATAN", "KOTA"],
+        "default_wilayah_level": "KECAMATAN",
+        "manual_fields": [
+            "rumah_sakit_umum",
+            "rumah_sakit_khusus",
+            "puskesmas_rawat_inap",
+            "puskesmas_non_rawat_inap",
+            "klinik_pratama",
+            "posyandu",
+        ],
+    },
+    "penyakit": {
+        "key_fields": ["kode_wilayah", "nama_penyakit"],
+        "required_fields": ["kode_wilayah", "nama_penyakit"],
+        "text_fields": ["kode_wilayah", "nama_penyakit"],
+        "decimal_fields": [],
+        "wilayah_levels": ["KOTA", "KECAMATAN"],
+        "default_wilayah_level": "KOTA",
+        "manual_fields": [
+            "nama_penyakit",
+            "jumlah_laki_laki",
+            "jumlah_perempuan",
+            "total_kasus",
+        ],
+    },
+    "sekolah": {
+        "key_fields": ["npsn"],
+        "required_fields": [
+            "npsn",
+            "nama_satuan_pendidikan",
+            "jenjang_pendidikan",
+            "kode_wilayah",
+        ],
+        "text_fields": [
+            "kode_wilayah",
+            "npsn",
+            "nama_satuan_pendidikan",
+            "bentuk_pendidikan",
+            "status_sekolah",
+            "jenjang_pendidikan",
+        ],
+        "decimal_fields": [],
+        "wilayah_levels": ["KELURAHAN", "KECAMATAN"],
+        "default_wilayah_level": "KELURAHAN",
+        "manual_fields": [
+            "npsn",
+            "nama_satuan_pendidikan",
+            "bentuk_pendidikan",
+            "status_sekolah",
+            "jenjang_pendidikan",
+            "peserta_didik",
+        ],
+    },
+    "kerusakan_sarana_pendidikan": {
+        "key_fields": ["npsn", "tahun"],
+        "required_fields": [
+            "npsn",
+            "nama_satuan_pendidikan",
+            "kode_wilayah",
+            "tahun",
+        ],
+        "text_fields": [
+            "kode_wilayah",
+            "npsn",
+            "nama_satuan_pendidikan",
+            "bentuk_pendidikan",
+            "status_sekolah",
+        ],
+        "decimal_fields": [],
+        "wilayah_levels": ["KELURAHAN", "KECAMATAN"],
+        "default_wilayah_level": "KELURAHAN",
+        "manual_fields": [
+            "npsn",
+            "nama_satuan_pendidikan",
+            "bentuk_pendidikan",
+            "status_sekolah",
+            "tahun",
+            "ruang_kelas_baik",
+            "ruang_kelas_rusak_ringan",
+            "ruang_kelas_rusak_sedang",
+            "ruang_kelas_rusak_berat",
+            "ruang_perpus_baik",
+            "ruang_perpus_rusak_ringan",
+            "ruang_perpus_rusak_sedang",
+            "ruang_perpus_rusak_berat",
+            "ruang_guru_baik",
+            "ruang_guru_rusak_ringan",
+            "ruang_guru_rusak_sedang",
+            "ruang_guru_rusak_berat",
+            "ruang_tu_baik",
+            "ruang_tu_rusak_ringan",
+            "ruang_tu_rusak_sedang",
+            "ruang_tu_rusak_berat",
+            "data_toilet",
+        ],
+    },
+}
+
+
+def _format_size(num_bytes):
+    if num_bytes < 1024:
+        return f"{num_bytes} B"
+    if num_bytes < 1024 * 1024:
+        return f"{num_bytes / 1024:.1f} KB"
+    return f"{num_bytes / (1024 * 1024):.1f} MB"
+
+
+def _time_ago(dt):
+    if not dt:
+        return "Baru saja"
+    diff = timezone.now() - dt
+    seconds = int(max(diff.total_seconds(), 0))
+    if seconds < 60:
+        return "Baru saja"
+    minutes = seconds // 60
+    if minutes < 60:
+        return f"{minutes} menit lalu"
+    hours = minutes // 60
+    if hours < 24:
+        return f"{hours} jam lalu"
+    return f"{hours // 24} hari lalu"
+
+
+def _serialize_upload(item):
+    return {
+        "id": item.id,
+        "name": item.name,
+        "type": item.file_type,
+        "size": item.size_label,
+        "category": item.category,
+        "datasetKey": item.dataset_key,
+        "datasetLabel": DATASETS.get(item.dataset_key, {}).get("label", item.dataset_key),
+        "uploader": item.uploader,
+        "timeAgo": _time_ago(item.created_at),
+        "status": item.status,
+        "progress": item.progress,
+        "rows": item.rows_count,
+    }
+
+
+def _to_int(val, *, field_name, allow_blank=True, default=0):
+    if val is None or str(val).strip() == "":
+        if allow_blank:
+            return default
+        raise ValueError(f"Kolom {field_name} wajib diisi.")
+    text = str(val).strip().replace(" ", "")
+    try:
+        num = float(text)
+    except ValueError:
+        raise ValueError(f"Nilai '{val}' pada {field_name} bukan angka valid.")
+    if not num.is_integer():
+        raise ValueError(f"Nilai '{val}' pada {field_name} harus bilangan bulat.")
+    ival = int(num)
+    if ival < 0:
+        raise ValueError(f"Nilai '{field_name}' tidak boleh negatif.")
+    return ival
+
+
+def _to_decimal(val, *, field_name):
+    if val is None or str(val).strip() == "":
+        return None
+    text = str(val).strip().replace(",", ".")
+    try:
+        return float(Decimal(text))
+    except (InvalidOperation, ValueError):
+        raise ValueError(f"Nilai '{val}' pada {field_name} bukan desimal valid.")
+
+
+def _compute_derived_fields(dataset_key, record):
+    if dataset_key == "disabilitas" and record.get("grand_total") is None:
+        parts = [
+            record.get("disabilitas_fisik") or 0,
+            record.get("disabilitas_ganda_multi") or 0,
+            record.get("disabilitas_intelektual") or 0,
+            record.get("disabilitas_mental") or 0,
+            record.get("disabilitas_sensorik_netra") or 0,
+            record.get("disabilitas_sensorik_rungu") or 0,
+            record.get("disabilitas_sensorik_wicara") or 0,
+        ]
+        record["grand_total"] = sum(parts)
+    elif dataset_key == "penduduk_jenis_kelamin" and record.get("jumlah") is None:
+        record["jumlah"] = (record.get("laki_laki") or 0) + (record.get("perempuan") or 0)
+    elif dataset_key == "pertumbuhan_penduduk":
+        if record.get("jumlah_202302") is None:
+            record["jumlah_202302"] = (
+                (record.get("laki_laki_202302") or 0)
+                + (record.get("perempuan_202302") or 0)
+            )
+        if record.get("jumlah_202401") is None:
+            record["jumlah_202401"] = (
+                (record.get("laki_laki_202401") or 0)
+                + (record.get("perempuan_202401") or 0)
+            )
+    elif dataset_key == "imunisasi" and record.get("total_bayi_terimunisasi") is None:
+        record["total_bayi_terimunisasi"] = (
+            (record.get("imunisasi_laki_laki") or 0)
+            + (record.get("imunisasi_perempuan") or 0)
+        )
+    elif dataset_key == "penyakit" and record.get("total_kasus") is None:
+        record["total_kasus"] = (
+            (record.get("jumlah_laki_laki") or 0)
+            + (record.get("jumlah_perempuan") or 0)
+        )
+    elif dataset_key == "kerusakan_sarana_pendidikan":
+        for prefix in ("ruang_kelas", "ruang_perpus", "ruang_guru", "ruang_tu"):
+            total_key = f"{prefix}_rusak_total"
+            if record.get(total_key) is None:
+                record[total_key] = (
+                    (record.get(f"{prefix}_rusak_ringan") or 0)
+                    + (record.get(f"{prefix}_rusak_sedang") or 0)
+                    + (record.get(f"{prefix}_rusak_berat") or 0)
+                )
+    return record
+
+
+def _normalize_and_validate_row(dataset_key, raw_row, valid_wilayah_codes):
+    dataset = DATASETS[dataset_key]
+    spec = DATASET_INPUT_SPECS[dataset_key]
+
+    allowed_cols = ["kode_wilayah", *dataset["fields"]]
+    if dataset_key == "kerusakan_sarana_pendidikan":
+        allowed_cols = [
+            "kode_wilayah",
+            "npsn",
+            "nama_satuan_pendidikan",
+            "bentuk_pendidikan",
+            "status_sekolah",
+            "tahun",
+            *[f for f in dataset["fields"] if f not in {
+                "npsn", "nama_satuan_pendidikan", "bentuk_pendidikan", "status_sekolah", "tahun"
+            }],
+        ]
+    elif dataset_key == "sekolah":
+        allowed_cols = ["kode_wilayah", *dataset["fields"]]
+
+    cleaned = {}
+    row_lower = {
+        str(k).strip().lower(): v
+        for k, v in raw_row.items()
+        if k is not None
+    }
+
+    for field in spec["required_fields"]:
+        val = row_lower.get(field)
+        if val is None or str(val).strip() == "":
+            raise ValueError(f"Kolom wajib '{field}' kosong.")
+
+    text_fields = set(spec["text_fields"])
+    decimal_fields = set(spec["decimal_fields"])
+
+    for col in allowed_cols:
+        raw_val = row_lower.get(col)
+        if col in text_fields:
+            text = "" if raw_val is None else str(raw_val).strip()
+            if col == "kode_wilayah":
+                if text.endswith(".0"):
+                    text = text[:-2]
+                if text not in valid_wilayah_codes:
+                    raise ValueError(f"kode_wilayah '{text}' tidak terdaftar di tabel wilayah.")
+            if text == "" and col not in spec["required_fields"]:
+                cleaned[col] = None
+            else:
+                cleaned[col] = text
+        elif col in decimal_fields:
+            cleaned[col] = _to_decimal(raw_val, field_name=col)
+        else:
+            is_total_auto = col in {
+                "grand_total",
+                "jumlah",
+                "jumlah_202302",
+                "jumlah_202401",
+                "total_bayi_terimunisasi",
+                "total_kasus",
+                "ruang_kelas_rusak_total",
+                "ruang_perpus_rusak_total",
+                "ruang_guru_rusak_total",
+                "ruang_tu_rusak_total",
+            }
+            if is_total_auto and (raw_val is None or str(raw_val).strip() == ""):
+                cleaned[col] = None
+            elif col in spec["required_fields"]:
+                cleaned[col] = _to_int(raw_val, field_name=col, allow_blank=False)
+            else:
+                cleaned[col] = _to_int(raw_val, field_name=col, allow_blank=True, default=0)
+
+    return _compute_derived_fields(dataset_key, cleaned)
+
+
+def _upsert_rows_into_db(dataset_key, rows):
+    """
+    Menyimpan (insert atau update) baris tervalidasi ke tabel PostgreSQL terkait.
+    """
+    if not rows:
+        return 0
+
+    dataset = DATASETS[dataset_key]
+    table_name = dataset["table"]
+    spec = DATASET_INPUT_SPECS[dataset_key]
+    key_fields = spec["key_fields"]
+
+    saved_count = 0
+    with transaction.atomic():
+        with connection.cursor() as cursor:
+            for row in rows:
+                if dataset_key == "kerusakan_sarana_pendidikan":
+                    npsn = row["npsn"]
+                    cursor.execute(
+                        'SELECT 1 FROM public."sekolah" WHERE TRIM(npsn) = %s LIMIT 1',
+                        [npsn],
+                    )
+                    if cursor.fetchone() is None:
+                        bentuk = row.get("bentuk_pendidikan") or "SD"
+                        jenjang = "SD" if "SD" in str(bentuk).upper() else str(bentuk)[:30]
+                        cursor.execute(
+                            """
+                            INSERT INTO public."sekolah"
+                                (npsn, nama_satuan_pendidikan, bentuk_pendidikan, status_sekolah, kode_wilayah, jenjang_pendidikan, peserta_didik)
+                            VALUES (%s, %s, %s, %s, %s, %s, %s)
+                            """,
+                            [
+                                npsn,
+                                row["nama_satuan_pendidikan"],
+                                bentuk,
+                                row.get("status_sekolah") or "NEGERI",
+                                row["kode_wilayah"],
+                                jenjang,
+                                0,
+                            ],
+                        )
+
+                where_clause = " AND ".join(f'"{kf}" = %s' for kf in key_fields)
+                where_params = [row[kf] for kf in key_fields]
+
+                cursor.execute(
+                    f'SELECT id FROM public."{table_name}" WHERE {where_clause} LIMIT 1',
+                    where_params,
+                )
+                existing = cursor.fetchone()
+
+                non_key_cols = [c for c in row.keys() if c not in key_fields]
+
+                if existing and non_key_cols:
+                    set_clause = ", ".join(f'"{col}" = %s' for col in non_key_cols)
+                    update_params = [row[col] for col in non_key_cols] + [existing[0]]
+                    cursor.execute(
+                        f'UPDATE public."{table_name}" SET {set_clause} WHERE id = %s',
+                        update_params,
+                    )
+                elif not existing:
+                    cols = list(row.keys())
+                    col_list = ", ".join(f'"{c}"' for c in cols)
+                    placeholders = ", ".join(["%s"] * len(cols))
+                    cursor.execute(
+                        f'INSERT INTO public."{table_name}" ({col_list}) VALUES ({placeholders})',
+                        [row[c] for c in cols],
+                    )
+
+                saved_count += 1
+
+    return saved_count
+
+
+def _sync_downstream_pipeline():
+    """
+    Membersihkan cache backend dan memperbarui rekomendasi lintas sektor
+    agar Data Table, Analisis, Insight, dan Rekomendasi sinkron otomatis.
+    """
+    cache.clear()
+    try:
+        return jalankan_generator_rekomendasi()
+    except Exception:
+        logger.warning("Generator rekomendasi otomatis mengalami kendala.", exc_info=True)
+        return {
+            "success": False,
+            "dibuat": 0,
+            "diperbarui": 0,
+            "jumlah_rekomendasi": 0,
+        }
+
+
+def _detect_dataset_key(headers, category_hint=""):
+    header_set = {str(h).strip().lower() for h in headers if h}
+    best_key = None
+    best_score = -1
+
+    for key, config in DATASETS.items():
+        expected = {"kode_wilayah", *config["fields"]}
+        overlap = len(header_set & expected)
+        if category_hint and config["category"].lower() == category_hint.lower():
+            overlap += 0.5
+        if overlap > best_score:
+            best_score = overlap
+            best_key = key
+
+    return best_key if best_score >= 1 else None
+
+
+def _parse_uploaded_file(uploaded_file):
+    filename = uploaded_file.name.lower()
+    raw_bytes = uploaded_file.read()
+
+    if filename.endswith(".csv"):
+        try:
+            text = raw_bytes.decode("utf-8-sig")
+        except UnicodeDecodeError:
+            text = raw_bytes.decode("latin-1")
+        reader = csv.DictReader(io.StringIO(text))
+        headers = [h.strip() for h in (reader.fieldnames or []) if h]
+        rows = [
+            {str(k).strip(): v for k, v in row.items() if k is not None}
+            for row in reader
+            if any(str(v or "").strip() for v in row.values())
+        ]
+        return headers, rows, "csv"
+
+    if filename.endswith(".xlsx") or filename.endswith(".xls"):
+        wb = load_workbook(io.BytesIO(raw_bytes), read_only=True, data_only=True)
+        ws = wb.active
+        all_rows = list(ws.iter_rows(values_only=True))
+        if not all_rows:
+            return [], [], "xlsx"
+        headers = [str(cell).strip() if cell is not None else "" for cell in all_rows[0]]
+        headers = [h for h in headers if h]
+        rows = []
+        for raw_row in all_rows[1:]:
+            if not any(cell is not None and str(cell).strip() != "" for cell in raw_row):
+                continue
+            row_dict = {}
+            for idx, col_name in enumerate(headers):
+                row_dict[col_name] = raw_row[idx] if idx < len(raw_row) else None
+            rows.append(row_dict)
+        return headers, rows, "xlsx"
+
+    raise ValueError("Format berkas harus .csv atau .xlsx.")
+
+
+class DatasetSchemaAPIView(APIView):
+    authentication_classes = [SessionAuthentication]
+    permission_classes = [DatasetProcessingPermission]
+
+    def get(self, request):
+        wilayah_rows = list(
+            Wilayah.objects.order_by("tingkat_wilayah", "nama_wilayah").values(
+                "kode_wilayah",
+                "nama_wilayah",
+                "tingkat_wilayah",
+            )
+        )
+
+        schemas = []
+        for key, config in DATASETS.items():
+            spec = DATASET_INPUT_SPECS[key]
+            fields = [
+                {
+                    "key": field_key,
+                    "label": FIELD_LABELS.get(field_key, field_key.replace("_", " ").title()),
+                    "type": (
+                        "text"
+                        if field_key in spec["text_fields"]
+                        else "decimal"
+                        if field_key in spec["decimal_fields"]
+                        else "integer"
+                    ),
+                    "required": field_key in spec["required_fields"],
+                }
+                for field_key in spec["manual_fields"]
+            ]
+            schemas.append({
+                "key": key,
+                "label": config["label"],
+                "category": config["category"],
+                "has_year": config["has_year"],
+                "wilayah_levels": spec["wilayah_levels"],
+                "default_wilayah_level": spec["default_wilayah_level"],
+                "key_fields": spec["key_fields"],
+                "template_columns": ["kode_wilayah", *spec["manual_fields"]],
+                "fields": fields,
+            })
+
+        return Response({
+            "schemas": schemas,
+            "wilayah": wilayah_rows,
+        })
+
+
+class DatasetListAPIView(APIView):
+    authentication_classes = [SessionAuthentication]
+    permission_classes = [DatasetProcessingPermission]
+
+    def get(self, request):
+        uploads = DatasetUpload.objects.all()[:50]
+        return Response({
+            "results": [_serialize_upload(item) for item in uploads],
+        })
+
+
+class DatasetUploadAPIView(APIView):
+    authentication_classes = [SessionAuthentication]
+    permission_classes = [DatasetProcessingPermission]
+    parser_classes = [MultiPartParser, FormParser]
+
+    MAX_FILE_SIZE = 15 * 1024 * 1024
+
+    def post(self, request):
+        uploaded_file = request.FILES.get("file")
+        if not uploaded_file:
+            return Response(
+                {"detail": "Unggah berkas CSV atau Excel menggunakan field 'file'."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        if uploaded_file.size > self.MAX_FILE_SIZE:
+            return Response(
+                {"detail": "Ukuran berkas melebihi batas 15 MB."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        category_hint = (request.data.get("category") or "").strip()
+        requested_dataset = (request.data.get("dataset") or "").strip()
+
+        try:
+            headers, raw_rows, file_type = _parse_uploaded_file(uploaded_file)
+        except Exception as exc:
+            return Response(
+                {"detail": f"Gagal membaca berkas: {exc}"},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        if not headers or not raw_rows:
+            return Response(
+                {"detail": "Berkas kosong atau tidak memiliki header dan baris data."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        dataset_key = (
+            requested_dataset
+            if requested_dataset in DATASETS
+            else _detect_dataset_key(headers, category_hint=category_hint)
+        )
+
+        if not dataset_key or dataset_key not in DATASETS:
+            return Response(
+                {
+                    "detail": (
+                        "Kolom berkas tidak cocok dengan skema tabel manapun. "
+                        "Silakan pilih Dataset Target atau unduh template CSV."
+                    )
+                },
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        dataset_config = DATASETS[dataset_key]
+        expected_cols = {"kode_wilayah", *dataset_config["fields"]}
+        header_lower = {h.lower() for h in headers}
+        matched_columns = len(header_lower & expected_cols)
+        total_columns = len(expected_cols)
+
+        valid_wilayah_codes = set(
+            Wilayah.objects.values_list("kode_wilayah", flat=True)
+        )
+
+        parsed_rows = []
+        rejected_details = []
+        for idx, raw_row in enumerate(raw_rows, start=2):
+            try:
+                parsed_rows.append(
+                    _normalize_and_validate_row(dataset_key, raw_row, valid_wilayah_codes)
+                )
+            except ValueError as exc:
+                rejected_details.append({
+                    "baris": idx,
+                    "error": str(exc),
+                })
+
+        total_rows = len(raw_rows)
+        valid_count = len(parsed_rows)
+        rejected_count = len(rejected_details)
+        match_pct = round((valid_count / total_rows * 100), 1) if total_rows else 0.0
+
+        preview_cols = list(raw_rows[0].keys())[:8]
+        preview_rows = [
+            {col: raw_row.get(col) for col in preview_cols}
+            for raw_row in raw_rows[:5]
+        ]
+
+        match_report = {
+            "matchedColumns": matched_columns,
+            "totalColumns": total_columns,
+            "validRows": valid_count,
+            "rejectedRows": rejected_count,
+            "matchPercentage": match_pct,
+            "rejectedDetails": rejected_details[:20],
+            "note": (
+                f"{rejected_count} baris ditolak: {rejected_details[0]['error']}"
+                if rejected_details
+                else f"Seluruh {valid_count} baris valid dan siap disimpan ke tabel {dataset_config['label']}."
+            ),
+        }
+
+        uploader_name = (
+            request.user.first_name.strip()
+            or request.user.username
+            or "Admin"
+        )
+
+        upload_obj = DatasetUpload.objects.create(
+            name=uploaded_file.name,
+            file_type=file_type,
+            size_label=_format_size(uploaded_file.size),
+            category=dataset_config["category"],
+            dataset_key=dataset_key,
+            uploader=uploader_name,
+            status="ready" if valid_count > 0 else "error",
+            progress=100,
+            rows_count=valid_count,
+            preview_json={
+                "columns": preview_cols,
+                "rows": preview_rows,
+            },
+            match_report_json=match_report,
+            parsed_rows_json=parsed_rows,
+        )
+
+        return Response(_serialize_upload(upload_obj), status=status.HTTP_201_CREATED)
+
+
+class DatasetManualInputAPIView(APIView):
+    authentication_classes = [SessionAuthentication]
+    permission_classes = [DatasetProcessingPermission]
+    parser_classes = [JSONParser]
+
+    def post(self, request):
+        dataset_key = (request.data.get("dataset") or "").strip()
+        raw_values = request.data.get("data") or {}
+
+        if dataset_key not in DATASETS:
+            return Response(
+                {"detail": "Dataset target tidak valid."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        if not isinstance(raw_values, dict):
+            return Response(
+                {"detail": "Format payload data tidak valid."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        valid_wilayah_codes = set(
+            Wilayah.objects.values_list("kode_wilayah", flat=True)
+        )
+
+        try:
+            normalized = _normalize_and_validate_row(
+                dataset_key,
+                raw_values,
+                valid_wilayah_codes,
+            )
+        except ValueError as exc:
+            return Response(
+                {"detail": str(exc)},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        saved_count = _upsert_rows_into_db(dataset_key, [normalized])
+        rec_summary = _sync_downstream_pipeline()
+
+        dataset_config = DATASETS[dataset_key]
+        uploader_name = (
+            request.user.first_name.strip()
+            or request.user.username
+            or "Admin"
+        )
+
+        preview_cols = list(normalized.keys())[:8]
+        upload_obj = DatasetUpload.objects.create(
+            name=f"Input Manual - {dataset_config['label']} ({normalized.get('kode_wilayah') or normalized.get('npsn')})",
+            file_type="manual",
+            size_label="1 baris",
+            category=dataset_config["category"],
+            dataset_key=dataset_key,
+            uploader=uploader_name,
+            status="success",
+            progress=100,
+            rows_count=saved_count,
+            preview_json={
+                "columns": preview_cols,
+                "rows": [{c: normalized.get(c) for c in preview_cols}],
+            },
+            match_report_json={
+                "matchedColumns": len(normalized),
+                "totalColumns": len(normalized),
+                "validRows": 1,
+                "rejectedRows": 0,
+                "matchPercentage": 100.0,
+                "rejectedDetails": [],
+                "note": f"Data manual tersimpan ke tabel {dataset_config['label']} dan seluruh modul analitik telah diperbarui.",
+            },
+            parsed_rows_json=[normalized],
+        )
+
+        return Response(
+            {
+                "success": True,
+                "message": "Data baru berhasil disimpan dan disinkronkan ke Data Table, Analisis, Insight, dan Rekomendasi.",
+                "dataset": _serialize_upload(upload_obj),
+                "rows_saved": saved_count,
+                "recommendations": rec_summary,
+            },
+            status=status.HTTP_201_CREATED,
+        )
+
+
+class DatasetPreviewAPIView(APIView):
+    authentication_classes = [SessionAuthentication]
+    permission_classes = [DatasetProcessingPermission]
+
+    def get(self, request, pk):
+        try:
+            upload_obj = DatasetUpload.objects.get(pk=pk)
+        except DatasetUpload.DoesNotExist:
+            return Response(
+                {"detail": "Berkas dataset tidak ditemukan."},
+                status=status.HTTP_404_NOT_FOUND,
+            )
+        return Response(upload_obj.preview_json or {"columns": [], "rows": []})
+
+
+class DatasetMatchReportAPIView(APIView):
+    authentication_classes = [SessionAuthentication]
+    permission_classes = [DatasetProcessingPermission]
+
+    def get(self, request, pk):
+        try:
+            upload_obj = DatasetUpload.objects.get(pk=pk)
+        except DatasetUpload.DoesNotExist:
+            return Response(
+                {"detail": "Berkas dataset tidak ditemukan."},
+                status=status.HTTP_404_NOT_FOUND,
+            )
+        return Response(upload_obj.match_report_json or {})
+
+
+class DatasetProcessAPIView(APIView):
+    authentication_classes = [SessionAuthentication]
+    permission_classes = [DatasetProcessingPermission]
+
+    def post(self, request, pk):
+        try:
+            upload_obj = DatasetUpload.objects.get(pk=pk)
+        except DatasetUpload.DoesNotExist:
+            return Response(
+                {"detail": "Berkas dataset tidak ditemukan."},
+                status=status.HTTP_404_NOT_FOUND,
+            )
+
+        rows = upload_obj.parsed_rows_json or []
+        if not rows:
+            return Response(
+                {"detail": "Tidak ada baris valid untuk disimpan ke database."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        saved_count = _upsert_rows_into_db(upload_obj.dataset_key, rows)
+        upload_obj.status = "success"
+        upload_obj.progress = 100
+        upload_obj.rows_count = saved_count
+        upload_obj.save(update_fields=["status", "progress", "rows_count", "updated_at"])
+
+        Category.objects.filter(name=upload_obj.category).update(
+            total_files=DatasetUpload.objects.filter(
+                category=upload_obj.category,
+                status="success",
+            ).count()
+        )
+
+        rec_summary = _sync_downstream_pipeline()
+
+        return Response({
+            "success": True,
+            "message": "Data berhasil disimpan ke database dan disinkronkan ke seluruh modul.",
+            "rows_saved": saved_count,
+            "dataset": _serialize_upload(upload_obj),
+            "recommendations": rec_summary,
+        })
+
+
+class DatasetDeleteAPIView(APIView):
+    authentication_classes = [SessionAuthentication]
+    permission_classes = [DatasetProcessingPermission]
+
+    def delete(self, request, pk):
+        try:
+            upload_obj = DatasetUpload.objects.get(pk=pk)
+        except DatasetUpload.DoesNotExist:
+            return Response(
+                {"detail": "Berkas dataset tidak ditemukan."},
+                status=status.HTTP_404_NOT_FOUND,
+            )
+        upload_obj.delete()
+        return Response({"success": True, "detail": "Berkas berhasil dihapus."})
+
+
+class DatasetSyncSidatinAPIView(APIView):
+    authentication_classes = [SessionAuthentication]
+    permission_classes = [DatasetProcessingPermission]
+
+    def post(self, request):
+        rec_summary = _sync_downstream_pipeline()
+        return Response({
+            "success": True,
+            "syncedRecords": rec_summary.get("jumlah_rekomendasi", 0),
+            "recommendations": rec_summary,
+        })

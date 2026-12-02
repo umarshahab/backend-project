@@ -38,50 +38,11 @@ apiClient.interceptors.request.use(
 )
 
 // Tangani session yang sudah kedaluwarsa.
-apiClient.interceptors.request.use(
-  (config) => {
-    const csrfToken = getCookie('csrftoken')
-
-    if (csrfToken) {
-      config.headers['X-CSRFToken'] = csrfToken
-    }
-
-    console.group(`[API REQUEST] ${config.method?.toUpperCase()} ${config.url}`)
-    console.log('Base URL:', config.baseURL)
-    console.log('With Credentials:', config.withCredentials)
-    console.log('CSRF Cookie tersedia:', Boolean(csrfToken))
-    console.log('Session Cookie tersedia:', Boolean(getCookie('sessionid')))
-    console.groupEnd()
-
-    return config
-  },
-  (error) => {
-    console.error('[API REQUEST ERROR]', error)
-    return Promise.reject(error)
-  }
-)
-
 apiClient.interceptors.response.use(
-  (response) => {
-    console.group(`[API RESPONSE] ${response.config.url}`)
-    console.log('Status:', response.status)
-    console.log(
-      'Data JSON:',
-      JSON.stringify(response.data, null, 2)
-    )
-    console.groupEnd()
-
-    return response
-  },
+  (response) => response,
   (error) => {
     const status = error.response?.status
     const requestUrl = error.config?.url || ''
-
-    console.group(`[API ERROR] ${requestUrl}`)
-    console.log('Status:', status)
-    console.log('Response:', error.response?.data)
-    console.log('Message:', error.message)
-    console.groupEnd()
 
     const isAuthEndpoint = /\/auth\/(login|logout|me|csrf)(\/|$|\?)/.test(requestUrl)
 

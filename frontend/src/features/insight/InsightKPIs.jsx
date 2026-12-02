@@ -1,60 +1,64 @@
 import React from 'react'
-import { AlertTriangle, TrendingDown, ShieldCheck, Scale } from 'lucide-react'
+import { Layers, AlertTriangle, School, Users } from 'lucide-react'
 import { StatCard, StatGrid } from '@/components/ui/StatCard'
 import { Badge } from '@/components/ui/Badge'
 
 export function InsightKPIs({ kpis }) {
+  const klaster = kpis?.klasterKmeans
+  const outlier = kpis?.kelurahanOutlier
+  const pendidikan = kpis?.pendidikanSd
+  const penduduk = kpis?.pertumbuhanPenduduk
+
   return (
     <StatGrid>
       <StatCard
-        label="Wilayah Konsentrasi Kritis"
-        value={kpis?.wilayahKonsentrasi?.persentase || '13,6%'}
-        hint={kpis?.wilayahKonsentrasi?.tren || '36,8% kemiskinan terpusat di 2 wilayah'}
-        icon={AlertTriangle}
-        tone="danger"
-        badge={
-          <Badge variant="danger" size="xs">
-            {kpis?.wilayahKonsentrasi?.status || 'Kritis'}
-          </Badge>
-        }
-      />
-      <StatCard
-        label="Rasio Kemajuan Tahunan"
-        value={kpis?.rasioKemajuan?.laju || '-1,8%'}
-        hint={kpis?.rasioKemajuan?.tren || 'Melampaui rata-rata Riau (-1,4%)'}
-        icon={TrendingDown}
-        tone="success"
-        badge={
-          <Badge variant="success" size="xs">
-            {kpis?.rasioKemajuan?.status || 'Positif'}
-          </Badge>
-        }
-      />
-      <StatCard
-        label="Cakupan Intervensi Sosial"
-        value={kpis?.cakupanIntervensi?.persentase || '88,4%'}
-        hint={kpis?.cakupanIntervensi?.tren || '29.800 KPM terverifikasi DTKS 2025'}
-        icon={ShieldCheck}
+        label="Distribusi Klaster K-Means"
+        value={klaster?.nilai || '-'}
+        hint={klaster?.subnilai || 'Menunggu hasil pengelompokan model'}
+        icon={Layers}
         tone="primary"
         badge={
-          <Badge variant="info" size="xs">
-            {kpis?.cakupanIntervensi?.status || 'Efektif'}
+          <Badge variant={klaster?.badge || 'info'} size="xs">
+            {klaster?.status || 'K-Means K2'}
           </Badge>
         }
       />
       <StatCard
-        label="Indeks Disparitas Wilayah"
-        value={kpis?.indeksDisparitas?.skor || '0,42'}
-        hint={kpis?.indeksDisparitas?.tren || 'Dumai Barat vs Medang Kampai'}
-        icon={Scale}
+        label="Kelurahan Outlier (IQR & MAD)"
+        value={outlier?.nilai || '-'}
+        hint={outlier?.subnilai || 'Deteksi nilai ekstrem indikator kelurahan'}
+        icon={AlertTriangle}
         tone="warning"
         badge={
-          <Badge variant="warning" size="xs">
-            {kpis?.indeksDisparitas?.status || 'Sedang'}
+          <Badge variant={outlier?.badge || 'warning'} size="xs">
+            {outlier?.status || 'Evaluasi'}
+          </Badge>
+        }
+      />
+      <StatCard
+        label="Kerusakan Ruang Kelas SD"
+        value={pendidikan?.nilai || '-'}
+        hint={pendidikan?.subnilai || 'Agregat kerusakan sarana SD Kota Dumai'}
+        icon={School}
+        tone="danger"
+        badge={
+          <Badge variant={pendidikan?.badge || 'neutral'} size="xs">
+            {pendidikan?.status || 'Pendidikan'}
+          </Badge>
+        }
+      />
+      <StatCard
+        label="Pertumbuhan Penduduk"
+        value={penduduk?.nilai || '-'}
+        hint={penduduk?.subnilai || 'Perbandingan periode data kependudukan'}
+        icon={Users}
+        tone="success"
+        badge={
+          <Badge variant={penduduk?.badge || 'success'} size="xs">
+            {penduduk?.status || 'Demografi'}
           </Badge>
         }
       />
     </StatGrid>
   )
 }
-

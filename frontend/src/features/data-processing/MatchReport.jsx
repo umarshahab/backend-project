@@ -117,7 +117,11 @@ export function MatchReport({ reportData, isLoading, isError, onRetry }) {
             {/* Note / Info Box */}
             <div className="p-3 rounded-lg bg-blue-50/60 border border-blue-100/80 text-[11px] text-blue-800 leading-relaxed flex items-center justify-between">
               <span>
-                <strong>Catatan Validasi:</strong> 2 baris ditolak karena format angka desimal menggunakan titik ganda. Unduh berkas perbaikan untuk mengunggah ulang baris yang diperbaiki.
+                <strong>Catatan Validasi:</strong>{' '}
+                {reportData.note ||
+                  (reportData.rejectedRows > 0
+                    ? `${reportData.rejectedRows} baris ditolak saat validasi skema.`
+                    : `Seluruh ${reportData.validRows} baris sesuai dengan skema database SI TUAH.`)}
               </span>
             </div>
           </div>

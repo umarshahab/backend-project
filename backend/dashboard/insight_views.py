@@ -1,0 +1,826 @@
+import logging
+
+import pandas as pd
+
+from django.core.cache import cache
+from django.db.models import Count, Q
+from rest_framework import status
+from rest_framework.decorators import api_view, permission_classes
+from rest_framework.permissions import IsAuthenticated
+from rest_framework.response import Response
+
+from ml_models.engine import deteksi_outlier, hitung_gap_pendidikan_sd
+from prediction.data_adapter import (
+    get_data_fasilitas_kesehatan,
+    get_data_imunisasi,
+    get_data_kelurahan,
+    get_data_kesiapan,
+    get_data_pendidikan_sd,
+    get_data_penyakit,
+    get_data_pertumbuhan_penduduk,
+)
+from prediction.ml_service import get_prediction_engine
+
+from .models import Recommendation
+
+
+logger = logging.getLogger(__name__)
+
+INSIGHT_CACHE_KEY = "dashboard:insights:kmeans_d_k2:v2"
+INSIGHT_CACHE_TTL = 60
+
+INDIKATOR_INSIGHT = {
+    "bansos_pbi_jk": {
+        "nama": "Penerima Bantuan PBI-JK",
+        "kategori": "Bantuan Sosial",
+    },
+    "bansos_pkh": {
+        "nama": "Penerima Bantuan PKH",
+        "kategori": "Bantuan Sosial",
+    },
+    "bansos_sembako": {
+        "nama": "Penerima Bantuan Sembako",
+        "kategori": "Bantuan Sosial",
+    },
+    "disabilitas_grand_total": {
+        "nama": "Jumlah Penyandang Disabilitas",
+        "kategori": "Disabilitas",
+    },
+    "penduduk_jumlah_penduduk": {
+        "nama": "Jumlah Penduduk",
+        "kategori": "Kependudukan",
+    },
+}
+
+
+def _angka(nilai, desimal=2):
+    """Mengubah nilai numerik menjadi tipe float Python."""
+    return round(float(nilai), desimal)
+
+
+def _format_id(nilai, desimal=2):
+    """Memformat angka ke gaya desimal Indonesia untuk ringkasan naratif."""
+    angka = round(float(nilai), desimal)
+    if angka.is_integer() and desimal == 0:
+        return f"{int(angka):,}".replace(",", ".")
+    teks = f"{angka:,.{desimal}f}".rstrip("0").rstrip(".")
+    return teks.replace(",", "_").replace(".", ",").replace("_", ".")
+
+
+def _buat_profil_cluster(data, cluster):
+    """Menghitung statistik deskriptif data mentah per cluster."""
+
+    subset = data[data["cluster_d_k2"] == cluster]
+    jumlah = len(subset)
+    total_kelurahan = len(data)
+
+    if jumlah == 0:
+        indikator = [
+            {
+                "kolom": kolom,
+                "nama": metadata["nama"],
+                "kategori": metadata["kategori"],
+                "rata_rata": None,
+                "median": None,
+                "minimum": None,
+                "maksimum": None,
+                "total": 0.0,
+            }
+            for kolom, metadata in INDIKATOR_INSIGHT.items()
+        ]
+    else:
+        kolom_indikator = list(INDIKATOR_INSIGHT.keys())
+        stats_df = subset[kolom_indikator].agg(["mean", "median", "min", "max", "sum"])
+
+        indikator = [
+            {
+                "kolom": kolom,
+                "nama": metadata["nama"],
+                "kategori": metadata["kategori"],
+                "rata_rata": _angka(stats_df[kolom]["mean"]),
+                "median": _angka(stats_df[kolom]["median"]),
+                "minimum": _angka(stats_df[kolom]["min"]),
+                "maksimum": _angka(stats_df[kolom]["max"]),
+                "total": _angka(stats_df[kolom]["sum"]),
+            }
+            for kolom, metadata in INDIKATOR_INSIGHT.items()
+        ]
+
+    return {
+        "cluster": cluster,
+        "jumlah_kelurahan": jumlah,
+        "persentase": _angka(
+            jumlah / total_kelurahan * 100
+        ) if total_kelurahan else 0,
+        "indikator": indikator,
+    }
+
+
+def _ambil_ringkasan_pendidikan_sd():
+    """Mengambil analisis gap kerusakan ruang kelas SD per kecamatan."""
+    try:
+        df_sd = get_data_pendidikan_sd()
+        if df_sd is None or df_sd.empty:
+            return {"tersedia": False, "kecamatan": []}
+
+        gap_df = hitung_gap_pendidikan_sd(df_sd)
+        persen_kota = _angka(gap_df.attrs.get("persen_rusak_kota", 0))
+        total_rusak_kota = int(gap_df.attrs.get("total_ruang_rusak_kota", 0))
+        total_kelas_kota = int(gap_df.attrs.get("total_ruang_kelas_kota", 0))
+
+        kecamatan = [
+            {
+                "nama_kecamatan": str(row.nama_kecamatan),
+                "jumlah_sekolah": int(row.jumlah_sekolah),
+                "total_ruang_rusak": int(row.total_ruang_rusak),
+                "total_ruang_kelas": int(row.total_ruang_kelas),
+                "rusak_berat": int(row.rusak_berat),
+                "persen_rusak": _angka(row.pendidikan_sd_persen_ruang_rusak),
+                "gap_pp": _angka(row.gap_kerusakan_pp),
+                "di_atas_rata_kota": bool(row.sinyal_di_atas_rata_kota),
+                "peringkat": int(row.peringkat_kerusakan),
+            }
+            for row in gap_df.itertuples(index=False)
+        ]
+
+        di_atas_kota = [k for k in kecamatan if k["di_atas_rata_kota"]]
+        return {
+            "tersedia": True,
+            "persen_rusak_kota": persen_kota,
+            "total_ruang_rusak": total_rusak_kota,
+            "total_ruang_kelas": total_kelas_kota,
+            "jumlah_kecamatan_di_atas_kota": len(di_atas_kota),
+            "kecamatan": kecamatan,
+        }
+    except Exception:
+        logger.warning("Ringkasan pendidikan SD tidak tersedia untuk insight.", exc_info=True)
+        return {"tersedia": False, "kecamatan": []}
+
+
+def _ambil_ringkasan_kesehatan():
+    """Mengambil ringkasan imunisasi, fasilitas kesehatan, dan penyakit dari database."""
+    hasil = {
+        "tersedia": False,
+        "total_bayi_terimunisasi": 0,
+        "imunisasi_kecamatan": [],
+        "total_fasilitas_kesehatan": 0,
+        "rincian_fasilitas": {},
+        "penyakit_tertinggi": [],
+    }
+
+    try:
+        df_imu = get_data_imunisasi()
+        if df_imu is not None and not df_imu.empty and "tingkat_wilayah" in df_imu.columns:
+            kec_imu = df_imu[df_imu["tingkat_wilayah"] == "KECAMATAN"].copy()
+            kota_imu = df_imu[df_imu["tingkat_wilayah"] == "KOTA"]
+            if not kota_imu.empty:
+                hasil["total_bayi_terimunisasi"] = int(
+                    pd.to_numeric(kota_imu["total_bayi_terimunisasi"], errors="coerce").fillna(0).sum()
+                )
+            else:
+                hasil["total_bayi_terimunisasi"] = int(
+                    pd.to_numeric(kec_imu["total_bayi_terimunisasi"], errors="coerce").fillna(0).sum()
+                )
+
+            hasil["imunisasi_kecamatan"] = [
+                {
+                    "nama_kecamatan": str(row.nama_wilayah),
+                    "laki_laki": int(row.imunisasi_laki_laki or 0),
+                    "perempuan": int(row.imunisasi_perempuan or 0),
+                    "total_bayi": int(row.total_bayi_terimunisasi or 0),
+                }
+                for row in kec_imu.sort_values("total_bayi_terimunisasi", ascending=False).itertuples(index=False)
+            ]
+            hasil["tersedia"] = True
+    except Exception:
+        logger.warning("Data imunisasi gagal dimuat untuk insight.", exc_info=True)
+
+    try:
+        df_faskes = get_data_fasilitas_kesehatan()
+        if df_faskes is not None and not df_faskes.empty and "tingkat_wilayah" in df_faskes.columns:
+            sumber = df_faskes[df_faskes["tingkat_wilayah"] == "KOTA"]
+            if sumber.empty:
+                sumber = df_faskes[df_faskes["tingkat_wilayah"] == "KECAMATAN"]
+            kolom_faskes = [
+                "rumah_sakit_umum",
+                "rumah_sakit_khusus",
+                "puskesmas_rawat_inap",
+                "puskesmas_non_rawat_inap",
+                "klinik_pratama",
+                "posyandu",
+            ]
+            rincian = {
+                kol: int(pd.to_numeric(sumber[kol], errors="coerce").fillna(0).sum())
+                for kol in kolom_faskes
+                if kol in sumber.columns
+            }
+            hasil["rincian_fasilitas"] = rincian
+            hasil["total_fasilitas_kesehatan"] = sum(rincian.values())
+            hasil["tersedia"] = True
+    except Exception:
+        logger.warning("Data fasilitas kesehatan gagal dimuat untuk insight.", exc_info=True)
+
+    try:
+        df_penyakit = get_data_penyakit()
+        if df_penyakit is not None and not df_penyakit.empty and "nama_penyakit" in df_penyakit.columns:
+            spesifik = df_penyakit[
+                ~df_penyakit["nama_penyakit"].astype(str).str.lower().str.contains("penyakit lain")
+            ].head(5)
+            hasil["penyakit_tertinggi"] = [
+                {
+                    "nama_penyakit": str(row.nama_penyakit),
+                    "total_kasus": int(row.total_kasus or 0),
+                    "laki_laki": int(row.jumlah_laki_laki or 0),
+                    "perempuan": int(row.jumlah_perempuan or 0),
+                }
+                for row in spesifik.itertuples(index=False)
+            ]
+            hasil["tersedia"] = True
+    except Exception:
+        logger.warning("Data penyakit gagal dimuat untuk insight.", exc_info=True)
+
+    return hasil
+
+
+def _ambil_ringkasan_kependudukan():
+    """Mengambil ringkasan perubahan penduduk antar periode (Feb 2023 vs Jan 2024)."""
+    try:
+        df_pert = get_data_pertumbuhan_penduduk()
+        required = {"nama_kecamatan", "jumlah_202302", "jumlah_202401"}
+        if df_pert is None or df_pert.empty or not required.issubset(df_pert.columns):
+            return {"tersedia": False, "kecamatan": []}
+
+        df = df_pert.copy()
+        df["jumlah_202302"] = pd.to_numeric(df["jumlah_202302"], errors="coerce").fillna(0)
+        df["jumlah_202401"] = pd.to_numeric(df["jumlah_202401"], errors="coerce").fillna(0)
+
+        total_2023 = int(df["jumlah_202302"].sum())
+        total_2024 = int(df["jumlah_202401"].sum())
+        selisih = total_2024 - total_2023
+        persen = _angka((selisih / total_2023 * 100) if total_2023 > 0 else 0)
+
+        grouped = (
+            df.groupby("nama_kecamatan", as_index=False)[["jumlah_202302", "jumlah_202401"]]
+            .sum()
+        )
+        grouped["selisih"] = grouped["jumlah_202401"] - grouped["jumlah_202302"]
+        grouped["persen"] = grouped.apply(
+            lambda r: _angka((r["selisih"] / r["jumlah_202302"] * 100) if r["jumlah_202302"] > 0 else 0),
+            axis=1,
+        )
+        grouped = grouped.sort_values("persen", ascending=False)
+
+        kecamatan = [
+            {
+                "nama_kecamatan": str(row.nama_kecamatan),
+                "penduduk_202302": int(row.jumlah_202302),
+                "penduduk_202401": int(row.jumlah_202401),
+                "selisih": int(row.selisih),
+                "perubahan_persen": float(row.persen),
+            }
+            for row in grouped.itertuples(index=False)
+        ]
+
+        return {
+            "tersedia": True,
+            "periode_awal": "Februari 2023",
+            "periode_akhir": "Januari 2024",
+            "total_202302": total_2023,
+            "total_202401": total_2024,
+            "selisih": selisih,
+            "perubahan_persen": persen,
+            "kecamatan": kecamatan,
+        }
+    except Exception:
+        logger.warning("Data pertumbuhan penduduk gagal dimuat untuk insight.", exc_info=True)
+        return {"tersedia": False, "kecamatan": []}
+
+
+def _ambil_ringkasan_rekomendasi():
+    """Mengambil ringkasan status rekomendasi yang tersimpan di database."""
+    try:
+        agg = Recommendation.objects.aggregate(
+            total=Count("id"),
+            baru=Count("id", filter=Q(status="baru")),
+            tersimpan=Count("id", filter=Q(status="tersimpan")),
+            diterapkan=Count("id", filter=Q(status="diterapkan")),
+            diabaikan=Count("id", filter=Q(status="diabaikan")),
+        )
+        return {k: int(v or 0) for k, v in agg.items()}
+    except Exception:
+        logger.warning("Ringkasan tabel rekomendasi gagal diambil.", exc_info=True)
+        return {"total": 0, "baru": 0, "tersimpan": 0, "diterapkan": 0, "diabaikan": 0}
+
+
+def _bangun_kpis_dan_temuan(
+    *,
+    distribusi_cluster,
+    daftar_kelurahan,
+    outlier_list,
+    jumlah_flag_outlier,
+    pendidikan_sd,
+    kesehatan,
+    kependudukan,
+    rekomendasi_db,
+    models,
+):
+    """Menyusun KPI eksekutif, sintesis analitik, dan temuan lintas sektor dari data nyata."""
+
+    c1_info = distribusi_cluster.get("C1", {"jumlah": 0, "persentase": 0})
+    c2_info = distribusi_cluster.get("C2", {"jumlah": 0, "persentase": 0})
+
+    sd_tersedia = pendidikan_sd.get("tersedia", False)
+    sd_top = pendidikan_sd["kecamatan"][0] if sd_tersedia and pendidikan_sd.get("kecamatan") else None
+
+    pend_tersedia = kependudukan.get("tersedia", False)
+    pend_top = kependudukan["kecamatan"][0] if pend_tersedia and kependudukan.get("kecamatan") else None
+
+    kpis = {
+        "klasterKmeans": {
+            "nilai": f"C1: {c1_info['jumlah']} | C2: {c2_info['jumlah']}",
+            "subnilai": f"{_format_id(c1_info['persentase'])}% vs {_format_id(c2_info['persentase'])}% dari {len(daftar_kelurahan)} kelurahan",
+            "status": "K-Means K2",
+            "badge": "info",
+        },
+        "kelurahanOutlier": {
+            "nilai": f"{len(outlier_list)} Kelurahan",
+            "subnilai": f"{jumlah_flag_outlier} flag statistik (IQR 1,5 & MAD 3,5)",
+            "status": "Perlu Tinjau" if outlier_list else "Stabil",
+            "badge": "warning" if outlier_list else "success",
+        },
+        "pendidikanSd": {
+            "nilai": (
+                f"{_format_id(pendidikan_sd['persen_rusak_kota'])}%"
+                if sd_tersedia else "Belum Tersedia"
+            ),
+            "subnilai": (
+                f"{pendidikan_sd['total_ruang_rusak']:,} dari {pendidikan_sd['total_ruang_kelas']:,} ruang rusak"
+                .replace(",", ".")
+                + (f" • Tertinggi {sd_top['nama_kecamatan']} ({_format_id(sd_top['persen_rusak'])}%)" if sd_top else "")
+                if sd_tersedia else "Data kerusakan ruang kelas SD belum tersedia"
+            ),
+            "status": (
+                f"{pendidikan_sd['jumlah_kecamatan_di_atas_kota']} Kec > Kota"
+                if sd_tersedia else "Kosong"
+            ),
+            "badge": "danger" if sd_tersedia and pendidikan_sd["jumlah_kecamatan_di_atas_kota"] > 0 else "neutral",
+        },
+        "pertumbuhanPenduduk": {
+            "nilai": (
+                f"{'+' if kependudukan['perubahan_persen'] > 0 else ''}{_format_id(kependudukan['perubahan_persen'])}%"
+                if pend_tersedia else "Belum Tersedia"
+            ),
+            "subnilai": (
+                f"{_format_id(kependudukan['total_202302'], 0)} → {_format_id(kependudukan['total_202401'], 0)} jiwa (2023–2024)"
+                if pend_tersedia else "Data pertumbuhan penduduk belum tersedia"
+            ),
+            "status": (
+                f"{rekomendasi_db['total']} Rekomendasi DB"
+                if rekomendasi_db.get("total", 0) > 0 else "Data Demografi"
+            ),
+            "badge": "success" if pend_tersedia else "neutral",
+        },
+    }
+
+    multi_outlier = [o for o in outlier_list if o["jumlah_indikator_terdeteksi"] >= 2]
+    contoh_outlier = ", ".join(
+        f"{o['nama_kelurahan']} ({o['indikator_terdeteksi']})"
+        for o in (multi_outlier or outlier_list)[:3]
+    )
+
+    sd_kec_di_atas = [k["nama_kecamatan"] for k in pendidikan_sd.get("kecamatan", []) if k.get("di_atas_rata_kota")]
+    sd_kalimat = (
+        f" Pada sektor pendidikan SD, tingkat kerusakan ruang kelas Kota Dumai tercatat "
+        f"{_format_id(pendidikan_sd['persen_rusak_kota'])}% ({pendidikan_sd['total_ruang_rusak']} dari "
+        f"{pendidikan_sd['total_ruang_kelas']} ruang), dengan {len(sd_kec_di_atas)} kecamatan di atas rata-rata kota"
+        + (f" ({', '.join(sd_kec_di_atas)})." if sd_kec_di_atas else ".")
+        if sd_tersedia else ""
+    )
+
+    pend_kalimat = (
+        f" Populasi 36 kelurahan berubah sebesar {'+' if kependudukan['perubahan_persen'] > 0 else ''}"
+        f"{_format_id(kependudukan['perubahan_persen'])}% dari {_format_id(kependudukan['total_202302'], 0)} "
+        f"menjadi {_format_id(kependudukan['total_202401'], 0)} jiwa (Februari 2023–Januari 2024)."
+        if pend_tersedia else ""
+    )
+
+    ringkasan_narasi = (
+        f"Model {models.get('nama_model')} mengelompokkan {len(daftar_kelurahan)} kelurahan menjadi "
+        f"C1 ({c1_info['jumlah']} kelurahan / {_format_id(c1_info['persentase'])}%) dan "
+        f"C2 ({c2_info['jumlah']} kelurahan / {_format_id(c2_info['persentase'])}%) berdasarkan pola residual "
+        f"penerima bansos (PBI-JK, PKH, Sembako) dan penyandang disabilitas terhadap jumlah penduduk. "
+        f"Deteksi outlier statistik (IQR 1,5 & MAD 3,5) menandai {len(outlier_list)} kelurahan "
+        f"({jumlah_flag_outlier} flag)"
+        + (f", antara lain {contoh_outlier}." if contoh_outlier else ".")
+        + sd_kalimat
+        + pend_kalimat
+        + " Label cluster dan sinyal outlier bersifat deskriptif-analitis (bukan kategori kemiskinan atau penetapan prioritas resmi)."
+    )
+
+    rekomendasi_taktis = []
+    if outlier_list:
+        rekomendasi_taktis.append(
+            f"Verifikasi kesesuaian pencatatan PBI-JK, PKH, Sembako, dan disabilitas pada {len(outlier_list)} kelurahan outlier"
+            + (f" (prioritas telaah: {', '.join(o['nama_kelurahan'] for o in (multi_outlier or outlier_list)[:3])})." if (multi_outlier or outlier_list) else ".")
+        )
+    if sd_tersedia and sd_top:
+        rekomendasi_taktis.append(
+            f"Inventarisasi kondisi ruang kelas SD di {sd_top['nama_kecamatan']} ({_format_id(sd_top['persen_rusak'])}% rusak, "
+            f"+{_format_id(sd_top['gap_pp'])} pp di atas agregat kota) bersama Dinas Pendidikan."
+        )
+    if kesehatan.get("tersedia"):
+        top_penyakit = kesehatan["penyakit_tertinggi"][0] if kesehatan.get("penyakit_tertinggi") else None
+        rekomendasi_taktis.append(
+            f"Sinkronkan validasi sasaran layanan imunisasi ({_format_id(kesehatan['total_bayi_terimunisasi'], 0)} bayi terimunisasi) "
+            f"serta pemantauan {kesehatan['total_fasilitas_kesehatan']} fasilitas kesehatan"
+            + (f" dan kasus {top_penyakit['nama_penyakit']} ({_format_id(top_penyakit['total_kasus'], 0)} kasus)." if top_penyakit else ".")
+        )
+    while len(rekomendasi_taktis) < 3:
+        rekomendasi_taktis.append(
+            "Validasi hasil pengelompokan C1/C2 bersama perangkat daerah terkait sebelum menetapkan intervensi operasional."
+        )
+
+    sintesis_kebijakan = {
+        "judul": "Sintesis Analitik Lintas Sektor Kota Dumai (Model K-Means & Database Sektoral)",
+        "ringkasan": ringkasan_narasi,
+        "model": f"{models.get('nama_model')} (K-Means D-Residual K2)",
+        "statusModel": models.get("status"),
+        "statusAnalisis": "USULAN_BELUM_DIVALIDASI_INSTANSI",
+        "metrikUtama": [
+            {
+                "label": "Klaster Model K-Means",
+                "nilai": f"C1: {c1_info['jumlah']} Kel | C2: {c2_info['jumlah']} Kel",
+            },
+            {
+                "label": "Sinyal Outlier Statistik",
+                "nilai": f"{len(outlier_list)} Kelurahan ({jumlah_flag_outlier} Flag)",
+            },
+            {
+                "label": "Kerusakan SD Agregat",
+                "nilai": (
+                    f"{_format_id(pendidikan_sd['persen_rusak_kota'])}% ({pendidikan_sd['total_ruang_rusak']} Ruang)"
+                    if sd_tersedia else "Belum Tersedia"
+                ),
+            },
+        ],
+        "rekomendasiTaktis": rekomendasi_taktis[:3],
+        "lokasiUtama": (
+            ", ".join(o["nama_kelurahan"] for o in (multi_outlier or outlier_list)[:3])
+            if outlier_list else "Kota Dumai (36 Kelurahan)"
+        ),
+    }
+
+    temuan_sektor = []
+
+    # 1. Sektor Sosial (Bansos & Disabilitas + Outlier)
+    c1_pbi = next(
+        (i["rata_rata"] for p in [] for i in []),
+        None,
+    )
+    del c1_pbi
+    temuan_sektor.append({
+        "kategori": "Sosial",
+        "sektorLabel": "Sosial (Bansos & Disabilitas)",
+        "judul": f"Pengelompokan 36 Kelurahan (C1: {c1_info['jumlah']}, C2: {c2_info['jumlah']}) & {len(outlier_list)} Kelurahan Outlier",
+        "deskripsi": (
+            f"Klaster C1 mencakup {c1_info['jumlah']} kelurahan ({_format_id(c1_info['persentase'])}%) dan C2 mencakup "
+            f"{c2_info['jumlah']} kelurahan ({_format_id(c2_info['persentase'])}%). "
+            + (
+                f"Terdapat {len(outlier_list)} kelurahan dengan nilai ekstrem (IQR/MAD), terbanyak multi-indikator pada "
+                + ", ".join(f"{o['nama_kelurahan']} ({o['indikator_terdeteksi']})" for o in (multi_outlier or outlier_list)[:2])
+                + "."
+                if outlier_list else "Tidak ditemukan kelurahan outlier ekstrem pada indikator bansos dan disabilitas."
+            )
+        ),
+        "opd": "Dinas Sosial Kota Dumai",
+        "prioritas": "Tinggi" if multi_outlier else "Sedang",
+        "statUtama": f"{len(outlier_list)} Outlier / {jumlah_flag_outlier} Flag",
+        "badge": "warning" if outlier_list else "info",
+    })
+
+    # 2. Sektor Pendidikan SD
+    if sd_tersedia and sd_top:
+        temuan_sektor.append({
+            "kategori": "Pendidikan",
+            "sektorLabel": "Pendidikan (Sarana SD)",
+            "judul": f"Kerusakan Ruang Kelas SD Tertinggi di {sd_top['nama_kecamatan']} ({_format_id(sd_top['persen_rusak'])}%)",
+            "deskripsi": (
+                f"Agregat kerusakan ruang kelas SD Kota Dumai adalah {_format_id(pendidikan_sd['persen_rusak_kota'])}% "
+                f"({pendidikan_sd['total_ruang_rusak']} dari {pendidikan_sd['total_ruang_kelas']} ruang). "
+                f"{sd_top['nama_kecamatan']} mencatat gap +{_format_id(sd_top['gap_pp'])} poin persentase di atas rata-rata kota "
+                f"({sd_top['rusak_berat']} ruang rusak berat)."
+            ),
+            "opd": "Dinas Pendidikan & Kebudayaan",
+            "prioritas": "Tinggi" if pendidikan_sd["jumlah_kecamatan_di_atas_kota"] > 0 else "Rendah",
+            "statUtama": f"{_format_id(pendidikan_sd['persen_rusak_kota'])}% Kota",
+            "badge": "danger" if pendidikan_sd["jumlah_kecamatan_di_atas_kota"] > 0 else "success",
+        })
+
+    # 3. Sektor Kesehatan
+    if kesehatan.get("tersedia"):
+        top_penyakit = kesehatan["penyakit_tertinggi"][0] if kesehatan.get("penyakit_tertinggi") else None
+        temuan_sektor.append({
+            "kategori": "Kesehatan",
+            "sektorLabel": "Kesehatan (Imunisasi, Faskes & Penyakit)",
+            "judul": (
+                f"Cakupan Imunisasi {_format_id(kesehatan['total_bayi_terimunisasi'], 0)} Bayi & Dominasi Kasus {top_penyakit['nama_penyakit']}"
+                if top_penyakit else
+                f"Rekap Layanan Kesehatan: {_format_id(kesehatan['total_bayi_terimunisasi'], 0)} Bayi Terimunisasi"
+            ),
+            "deskripsi": (
+                f"Tercatat {kesehatan['total_fasilitas_kesehatan']} unit fasilitas kesehatan (termasuk posyandu, puskesmas, klinik, dan RS) "
+                f"serta {_format_id(kesehatan['total_bayi_terimunisasi'], 0)} bayi terimunisasi di 7 kecamatan. "
+                + (
+                    f"Penyakit spesifik terbanyak tercatat adalah {top_penyakit['nama_penyakit']} ({_format_id(top_penyakit['total_kasus'], 0)} kasus). "
+                    if top_penyakit else ""
+                )
+                + "Persentase IDL belum dihitung karena denominator sasaran bayi belum tersedia."
+            ),
+            "opd": "Dinas Kesehatan Kota Dumai",
+            "prioritas": "Sedang",
+            "statUtama": f"{_format_id(kesehatan['total_bayi_terimunisasi'], 0)} Bayi",
+            "badge": "info",
+        })
+
+    # 4. Sektor Kependudukan
+    if pend_tersedia:
+        temuan_sektor.append({
+            "kategori": "Kependudukan",
+            "sektorLabel": "Kependudukan (Pertumbuhan 2023–2024)",
+            "judul": f"Pertumbuhan Penduduk Kota Dumai {'+' if kependudukan['perubahan_persen'] > 0 else ''}{_format_id(kependudukan['perubahan_persen'])}% (Feb 2023–Jan 2024)",
+            "deskripsi": (
+                f"Jumlah penduduk di 36 kelurahan meningkat dari {_format_id(kependudukan['total_202302'], 0)} jiwa menjadi "
+                f"{_format_id(kependudukan['total_202401'], 0)} jiwa (+{_format_id(kependudukan['selisih'], 0)} jiwa). "
+                + (
+                    f"Pertumbuhan persentase tertinggi berada di {pend_top['nama_kecamatan']} (+{_format_id(pend_top['perubahan_persen'])}%)."
+                    if pend_top else ""
+                )
+            ),
+            "opd": "Disdukcapil & Bappeda Kota Dumai",
+            "prioritas": "Rendah",
+            "statUtama": f"+{_format_id(kependudukan['selisih'], 0)} Jiwa",
+            "badge": "success",
+        })
+
+    return kpis, sintesis_kebijakan, temuan_sektor
+
+
+@api_view(["GET"])
+@permission_classes([IsAuthenticated])
+def get_insights(request):
+    """
+    Menyediakan insight deskriptif lintas sektor yang terhubung ke:
+    - Model K-Means D-Residual K2 & Deteksi Outlier (IQR/MAD)
+    - Database PostgreSQL (kelurahan, pendidikan SD, imunisasi, faskes, penyakit,
+      pertumbuhan penduduk, dan ringkasan tabel rekomendasi).
+    """
+
+    try:
+        kategori_filter = (request.query_params.get("kategori") or "").strip()
+        force_refresh = (
+            request.query_params.get("refresh") in ("1", "true")
+            or request.query_params.get("force") in ("1", "true")
+        )
+
+        payload = None if force_refresh else cache.get(INSIGHT_CACHE_KEY)
+
+        if payload is None:
+            # 1. Ambil data mentah kelurahan sekali saja untuk validasi, K-Means, & outlier.
+            df_kelurahan = get_data_kelurahan()
+
+            if df_kelurahan.empty:
+                return Response({
+                    "success": False,
+                    "message": "Data kelurahan tidak tersedia.",
+                }, status=status.HTTP_422_UNPROCESSABLE_ENTITY)
+
+            # 2. Periksa kesiapan data menggunakan DataFrame yang sudah diambil.
+            readiness = get_data_kesiapan(df=df_kelurahan)
+
+            if not readiness.get("siap"):
+                return Response({
+                    "success": False,
+                    "message": "Data belum memenuhi persyaratan model.",
+                    "data": readiness,
+                }, status=status.HTTP_422_UNPROCESSABLE_ENTITY)
+
+            # 3. Jalankan model K-Means yang sudah tersedia.
+            engine = get_prediction_engine()
+            hasil_prediksi = engine.prediksi_kmeans(df_kelurahan)
+
+            # 4. Jalankan deteksi outlier statistik (IQR & MAD) dari engine ML.
+            hasil_outlier = deteksi_outlier(df_kelurahan)
+            outlier_df = hasil_outlier.get("kelurahan_tinjau", pd.DataFrame())
+            outlier_flags = hasil_outlier.get("flags", pd.DataFrame())
+
+            # 5. Normalisasi kode wilayah data mentah dan gabungkan dengan cluster.
+            kolom_indikator = list(INDIKATOR_INSIGHT.keys())
+            data_mentah = df_kelurahan[["kode_wilayah", *kolom_indikator]].copy()
+            data_mentah["kode_wilayah"] = (
+                data_mentah["kode_wilayah"]
+                .astype("string")
+                .str.strip()
+                .str.replace(r"\.0$", "", regex=True)
+            )
+
+            data = hasil_prediksi.merge(
+                data_mentah,
+                on="kode_wilayah",
+                how="left",
+                validate="one_to_one",
+            )
+
+            if data[kolom_indikator].isna().any().any():
+                raise ValueError(
+                    "Terdapat indikator kosong setelah penggabungan data cluster."
+                )
+
+            if len(data) != 36:
+                raise ValueError(
+                    f"Jumlah hasil penggabungan tidak sesuai: {len(data)} "
+                    "kelurahan, seharusnya 36."
+                )
+
+            for kolom in kolom_indikator:
+                data[kolom] = pd.to_numeric(data[kolom], errors="raise")
+
+            # Petakan outlier berdasarkan kode_wilayah.
+            outlier_map = {}
+            outlier_list = []
+            if not outlier_df.empty:
+                outlier_merged = outlier_df.merge(
+                    hasil_prediksi[["kode_wilayah", "cluster_d_k2"]],
+                    on="kode_wilayah",
+                    how="left",
+                )
+                for row in outlier_merged.sort_values(
+                    ["jumlah_kondisi_terdeteksi", "kode_wilayah"],
+                    ascending=[False, True],
+                ).itertuples(index=False):
+                    item = {
+                        "kode_wilayah": str(row.kode_wilayah),
+                        "nama_kelurahan": str(row.nama_sumber),
+                        "kecamatan": str(row.kecamatan_induk),
+                        "cluster": str(row.cluster_d_k2),
+                        "jumlah_indikator_terdeteksi": int(row.jumlah_indikator_terdeteksi),
+                        "jumlah_kondisi_terdeteksi": int(row.jumlah_kondisi_terdeteksi),
+                        "indikator_terdeteksi": str(row.indikator_terdeteksi),
+                    }
+                    outlier_list.append(item)
+                    outlier_map[item["kode_wilayah"]] = item
+
+            # 6. Hitung distribusi cluster.
+            daftar_cluster = ["C1", "C2"]
+            distribusi = data["cluster_d_k2"].value_counts().to_dict()
+            distribusi_cluster = {
+                cluster: {
+                    "jumlah": int(distribusi.get(cluster, 0)),
+                    "persentase": _angka(int(distribusi.get(cluster, 0)) / len(data) * 100),
+                }
+                for cluster in daftar_cluster
+            }
+
+            # 7. Hitung profil deskriptif masing-masing cluster.
+            profil_cluster = [
+                _buat_profil_cluster(data, cluster)
+                for cluster in daftar_cluster
+            ]
+
+            # 8. Siapkan perbandingan rata-rata indikator dari profil yang sudah dihitung.
+            rata_rata_by_cluster = {
+                profil["cluster"]: {
+                    item["kolom"]: item["rata_rata"]
+                    for item in profil["indikator"]
+                }
+                for profil in profil_cluster
+            }
+            jumlah_by_cluster = {
+                profil["cluster"]: profil["jumlah_kelurahan"]
+                for profil in profil_cluster
+            }
+
+            perbandingan_indikator = [
+                {
+                    "kolom": kolom,
+                    "nama": metadata["nama"],
+                    "kategori": metadata["kategori"],
+                    "rata_rata_c1": (
+                        rata_rata_by_cluster["C1"][kolom]
+                        if jumlah_by_cluster.get("C1", 0) > 0 else None
+                    ),
+                    "rata_rata_c2": (
+                        rata_rata_by_cluster["C2"][kolom]
+                        if jumlah_by_cluster.get("C2", 0) > 0 else None
+                    ),
+                }
+                for kolom, metadata in INDIKATOR_INSIGHT.items()
+            ]
+
+            # 9. Siapkan daftar kelurahan beserta status outlier.
+            sorted_data = data.sort_values(["cluster_d_k2", "kode_wilayah"])
+            daftar_kelurahan = []
+            for row in sorted_data.itertuples(index=False):
+                kode = str(row.kode_wilayah)
+                out_info = outlier_map.get(kode)
+                daftar_kelurahan.append({
+                    "kode_wilayah": kode,
+                    "nama_kelurahan": str(row.nama_sumber),
+                    "kecamatan": str(row.kecamatan_induk),
+                    "cluster": str(row.cluster_d_k2),
+                    "is_outlier": out_info is not None,
+                    "indikator_outlier": out_info["indikator_terdeteksi"] if out_info else "",
+                    "indikator": {
+                        kolom: _angka(getattr(row, kolom))
+                        for kolom in kolom_indikator
+                    },
+                })
+
+            # 10. Ambil ringkasan lintas sektor dari tabel database lainnya.
+            pendidikan_sd = _ambil_ringkasan_pendidikan_sd()
+            kesehatan = _ambil_ringkasan_kesehatan()
+            kependudukan = _ambil_ringkasan_kependudukan()
+            rekomendasi_db = _ambil_ringkasan_rekomendasi()
+
+            models = engine.bundle
+            jumlah_flag_outlier = int(len(outlier_flags))
+
+            kpis, sintesis_kebijakan, temuan_sektor = _bangun_kpis_dan_temuan(
+                distribusi_cluster=distribusi_cluster,
+                daftar_kelurahan=daftar_kelurahan,
+                outlier_list=outlier_list,
+                jumlah_flag_outlier=jumlah_flag_outlier,
+                pendidikan_sd=pendidikan_sd,
+                kesehatan=kesehatan,
+                kependudukan=kependudukan,
+                rekomendasi_db=rekomendasi_db,
+                models=models,
+            )
+
+            payload = {
+                "success": True,
+                "model": models.get("nama_model"),
+                "status_model": models.get("status"),
+                "status_analisis": "USULAN_BELUM_DIVALIDASI_INSTANSI",
+                "jumlah_kelurahan": len(data),
+                "jumlah_cluster": models.get("jumlah_cluster"),
+                "distribusi_cluster": distribusi_cluster,
+                "profil_cluster": profil_cluster,
+                "perbandingan_indikator": perbandingan_indikator,
+                "daftar_kelurahan": daftar_kelurahan,
+                "ringkasan_outlier": {
+                    "jumlah_kelurahan": len(outlier_list),
+                    "jumlah_flag": jumlah_flag_outlier,
+                    "daftar_kelurahan": outlier_list,
+                },
+                "ringkasan_sektoral": {
+                    "pendidikan_sd": pendidikan_sd,
+                    "kesehatan": kesehatan,
+                    "kependudukan": kependudukan,
+                    "rekomendasi_db": rekomendasi_db,
+                },
+                "kpis": kpis,
+                "sintesisKebijakan": sintesis_kebijakan,
+                "temuanSektor": temuan_sektor,
+                "catatan": (
+                    "C1 dan C2 merupakan label kelompok hasil "
+                    "pengelompokan K-Means D-Residual K2. "
+                    "Label tersebut bukan kategori kesejahteraan, "
+                    "tingkat kemiskinan, atau penetapan prioritas resmi. "
+                    "Statistik indikator merupakan deskripsi data mentah "
+                    "setiap kelompok, bukan nilai fitur residual model."
+                ),
+            }
+
+            cache.set(INSIGHT_CACHE_KEY, payload, INSIGHT_CACHE_TTL)
+
+        # Terapkan filter kategori secara ringan di memory tanpa membuang cache utama.
+        if kategori_filter and kategori_filter.lower() != "semua kategori":
+            filtered_findings = [
+                item for item in payload.get("temuanSektor", [])
+                if kategori_filter.lower() in item.get("kategori", "").lower()
+                or kategori_filter.lower() in item.get("sektorLabel", "").lower()
+            ]
+            response_payload = {
+                **payload,
+                "temuanSektor": filtered_findings,
+            }
+        else:
+            response_payload = payload
+
+        return Response(response_payload)
+
+    except (ValueError, TypeError, KeyError) as exc:
+        return Response({
+            "success": False,
+            "message": str(exc),
+        }, status=status.HTTP_422_UNPROCESSABLE_ENTITY)
+
+    except Exception:
+        logger.exception(
+            "Gagal menghasilkan insight cluster K-Means."
+        )
+
+        return Response({
+            "success": False,
+            "message": "Terjadi kesalahan saat menghasilkan insight.",
+        }, status=status.HTTP_500_INTERNAL_SERVER_ERROR)

@@ -213,22 +213,37 @@ class Category(models.Model):
     def __str__(self):
         return self.name
 
-    name = models.CharField(max_length=50)
-    description = models.TextField(blank=True, default="")
-    icon = models.CharField(max_length=50, default="users")
+
+class DatasetUpload(models.Model):
+    STATUS_CHOICES = [
+        ("ready", "Siap Diproses"),
+        ("processing", "Diproses"),
+        ("success", "Selesai"),
+        ("error", "Gagal"),
+    ]
+
+    name = models.CharField(max_length=255)
+    file_type = models.CharField(max_length=20, default="csv")
+    size_label = models.CharField(max_length=50, default="0 KB")
+    category = models.CharField(max_length=50, default="Kependudukan")
+    dataset_key = models.CharField(max_length=100)
+    uploader = models.CharField(max_length=150, default="Admin")
     status = models.CharField(
         max_length=20,
         choices=STATUS_CHOICES,
-        default="Aktif",
+        default="ready",
     )
-    total_files = models.PositiveIntegerField(default=0)
-
+    progress = models.PositiveIntegerField(default=100)
+    rows_count = models.PositiveIntegerField(default=0)
+    preview_json = models.JSONField(default=dict, blank=True)
+    match_report_json = models.JSONField(default=dict, blank=True)
+    parsed_rows_json = models.JSONField(default=list, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 
     class Meta:
-        db_table = "data_management_category"
-        ordering = ["-updated_at"]
+        db_table = "data_management_dataset_upload"
+        ordering = ["-created_at"]
 
     def __str__(self):
-        return self.name
+        return f"{self.name} ({self.dataset_key})"

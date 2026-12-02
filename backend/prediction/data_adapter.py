@@ -1,12 +1,9 @@
-
+import numpy as np
 import pandas as pd
 
 from django.db import connection
 
-
-# ============================================================
 # KONFIGURASI
-# ============================================================
 
 JUMLAH_KELURAHAN = 36
 JUMLAH_KECAMATAN = 7
@@ -26,10 +23,7 @@ KOLOM_WAJIB_KELURAHAN = [
     *KOLOM_NUMERIK_KELURAHAN,
 ]
 
-
-# ============================================================
 # HELPER QUERY
-# ============================================================
 
 def execute_query(sql):
     """
@@ -44,10 +38,7 @@ def execute_query(sql):
 
     return pd.DataFrame(rows, columns=columns)
 
-
-# ============================================================
 # DATA KELURAHAN
-# ============================================================
 
 def get_data_kelurahan():
     """
@@ -99,10 +90,7 @@ def get_data_kelurahan():
 
     return execute_query(sql)
 
-
-# ============================================================
 # DATA KECAMATAN
-# ============================================================
 
 def get_data_kecamatan():
     """
@@ -126,11 +114,7 @@ def get_data_kecamatan():
 
     return execute_query(sql)
 
-
-# ============================================================
 # DATA KERUSAKAN SARANA PENDIDIKAN SD
-# ============================================================
-
 
 def get_data_pendidikan_sd():
     """
@@ -252,12 +236,7 @@ def get_data_pendidikan_sd():
 
     return execute_query(sql)
 
-
-
-
-# ============================================================
-# DATA IMUNISASI
-# ============================================================
+# DATA IMUNISASI 
 
 def get_data_imunisasi():
     """
@@ -302,10 +281,7 @@ def get_data_imunisasi():
 
     return execute_query(sql)
 
-
-# ============================================================
 # DATA FASILITAS KESEHATAN
-# ============================================================
 
 def get_data_fasilitas_kesehatan():
     """
@@ -360,19 +336,15 @@ def get_data_fasilitas_kesehatan():
 
     return execute_query(sql)
 
-
-
-# ============================================================
 # VALIDASI DATA KELURAHAN
-# ============================================================
 
-def get_data_kesiapan():
+def get_data_kesiapan(df=None):
     """
     Memeriksa kelengkapan dan validitas dataset kelurahan
     sebelum digunakan oleh model K-Means.
     """
 
-    df = get_data_kelurahan()
+    df = get_data_kelurahan() if df is None else df.copy()
 
     if df.empty:
         return {
@@ -386,9 +358,7 @@ def get_data_kesiapan():
             "pesan": "Data kelurahan belum tersedia.",
         }
 
-    # --------------------------------------------------------
     # 1. Pemeriksaan kolom
-    # --------------------------------------------------------
 
     missing_columns = [
         col
@@ -408,9 +378,7 @@ def get_data_kesiapan():
             "pesan": "Terdapat kolom wajib yang belum tersedia.",
         }
 
-    # --------------------------------------------------------
     # 2. Pemeriksaan nilai kosong
-    # --------------------------------------------------------
 
     empty_columns = [
         col
@@ -418,9 +386,7 @@ def get_data_kesiapan():
         if df[col].isna().any()
     ]
 
-    # --------------------------------------------------------
     # 3. Pemeriksaan kode wilayah
-    # --------------------------------------------------------
 
     df["kode_wilayah"] = df["kode_wilayah"].astype(str)
 
@@ -437,17 +403,13 @@ def get_data_kesiapan():
         ~df["kode_wilayah"].str.fullmatch(r"\d{10}")
     ]["kode_wilayah"].tolist()
 
-    # --------------------------------------------------------
     # 4. Pemeriksaan jumlah kecamatan
-    # --------------------------------------------------------
 
     jumlah_kecamatan = int(
         df["kecamatan_induk"].nunique()
     )
 
-    # --------------------------------------------------------
     # 5. Pemeriksaan nilai numerik
-    # --------------------------------------------------------
 
     invalid_values = []
 
@@ -457,16 +419,10 @@ def get_data_kesiapan():
             errors="coerce"
         )
 
+        values = df[col].to_numpy(dtype=float)
         invalid_mask = (
-            df[col].isna()
-            | ~df[col].map(
-                lambda value: (
-                    pd.notna(value)
-                    and value >= 0
-                    and value != float("inf")
-                    and value != float("-inf")
-                )
-            )
+            ~np.isfinite(values)
+            | (values < 0)
         )
 
         if invalid_mask.any():
@@ -482,9 +438,7 @@ def get_data_kesiapan():
         if "penduduk_jumlah_penduduk" not in invalid_values:
             invalid_values.append("penduduk_jumlah_penduduk")
 
-    # --------------------------------------------------------
     # 6. Pemeriksaan jumlah data
-    # --------------------------------------------------------
 
     jumlah_kelurahan = int(len(df))
 
@@ -496,9 +450,7 @@ def get_data_kesiapan():
         jumlah_kecamatan == JUMLAH_KECAMATAN
     )
 
-    # --------------------------------------------------------
     # 7. Status kesiapan
-    # --------------------------------------------------------
 
     siap = all([
         jumlah_kelurahan_valid,
@@ -532,12 +484,9 @@ def get_data_kesiapan():
         ),
     }
 
-
-# ============================================================
 # VALIDASI DATA IMUNISASI
-# ============================================================
 
-def get_data_kesiapan_imunisasi():
+def get_data_kesiapan_imunisasi(df=None):
     """
     Memeriksa kesiapan data imunisasi.
 
@@ -549,7 +498,7 @@ def get_data_kesiapan_imunisasi():
     belum tersedia.
     """
 
-    df = get_data_imunisasi()
+    df = get_data_imunisasi() if df is None else df.copy()
 
     required_columns = [
         "kode_wilayah",
@@ -638,10 +587,7 @@ def get_data_kesiapan_imunisasi():
         ),
     }
 
-
-# ============================================================
 # DATA PENYAKIT
-# ============================================================
 
 def get_data_penyakit():
     """
@@ -679,10 +625,7 @@ def get_data_penyakit():
 
     return execute_query(sql)
 
-
-# ============================================================
 # DATA PERTUMBUHAN PENDUDUK
-# ============================================================
 
 def get_data_pertumbuhan_penduduk():
     """
@@ -752,10 +695,7 @@ def get_data_pertumbuhan_penduduk():
 
     return execute_query(sql)
 
-
-# ============================================================
 # DATA SEKOLAH
-# ============================================================
 
 def get_data_sekolah():
     """
@@ -798,10 +738,7 @@ def get_data_sekolah():
 
     return execute_query(sql)
 
-
-# ============================================================
 # DATA DISABILITAS
-# ============================================================
 
 def get_data_disabilitas():
     """

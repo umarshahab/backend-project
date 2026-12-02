@@ -5,6 +5,7 @@ import logging
 
 from collections import Counter
 
+from django.core.cache import cache
 from django.db import transaction
 from rest_framework import generics, status
 from rest_framework.parsers import FormParser, MultiPartParser
@@ -324,6 +325,8 @@ class ImportWilayahCSVAPIView(APIView):
             counts = Counter(
                 row["tingkat_wilayah"] for row in rows
             )
+
+            cache.clear()
 
             return Response({
                 "success": True,

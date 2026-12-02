@@ -58,6 +58,7 @@ export function ProcessingQueue({
             const isSelected = item.id === selectedDatasetId
             const isProcessing = item.status === 'processing'
             const isSuccess = item.status === 'success'
+            const isReady = item.status === 'ready'
 
             return (
               <div
@@ -77,10 +78,16 @@ export function ProcessingQueue({
                           ? 'bg-emerald-100 text-emerald-700'
                           : isProcessing
                           ? 'bg-amber-100 text-amber-700'
+                          : isReady
+                          ? 'bg-blue-100 text-blue-700'
                           : 'bg-rose-100 text-rose-700'
                       )}
                     >
-                      {item.type === 'csv' ? 'CSV' : 'XLS'}
+                      {item.type === 'csv'
+                        ? 'CSV'
+                        : item.type === 'manual'
+                        ? 'INP'
+                        : 'XLS'}
                     </div>
 
                     <div className="min-w-0">
@@ -104,6 +111,11 @@ export function ProcessingQueue({
                       <Badge variant="success" className="flex items-center gap-1 text-[10px]">
                         <CheckCircle2 className="w-3 h-3 text-emerald-600" />
                         <span>Selesai</span>
+                      </Badge>
+                    ) : isReady ? (
+                      <Badge variant="info" className="flex items-center gap-1 text-[10px]">
+                        <Clock className="w-3 h-3 text-blue-600" />
+                        <span>Siap Diproses</span>
                       </Badge>
                     ) : (
                       <Badge variant="danger" className="flex items-center gap-1 text-[10px]">

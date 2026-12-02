@@ -1,6 +1,7 @@
 import React, { useState } from 'react'
+import { Link } from 'react-router-dom'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
-import { Database, RefreshCw } from 'lucide-react'
+import { Database, RefreshCw, CheckCircle2, ArrowRight } from 'lucide-react'
 import { datasetsApi, categoriesApi } from '@/api'
 import { useAuthStore } from '@/store/useAuthStore'
 import { useUIStore } from '@/store/useUIStore'
@@ -8,6 +9,7 @@ import { Button } from '@/components/ui/Button'
 import { Badge } from '@/components/ui/Badge'
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog'
 import { FileDropzone } from './FileDropzone'
+import { ManualInputCard } from './ManualInputCard'
 import { ProcessingQueue } from './ProcessingQueue'
 import { DatasetPreview } from './DatasetPreview'
 import { MatchReport } from './MatchReport'
@@ -20,14 +22,42 @@ export function DataProcessingPage() {
   const [selectedDataset, setSelectedDataset] = useState(null)
   const [deleteDialogOpen, setDeleteDialogOpen] = useState(false)
   const [itemToDelete, setItemToDelete] = useState(null)
+  const [pipelineResult, setPipelineResult] = useState(null)
 
-  // 1. Fetch Categories for Dropzone selector
+  const invalidateDownstreamPipeline = () => {
+    const keys = [
+      'datasets',
+      'dataTable',
+      'dataTableDatasets',
+      'analysisOverview',
+      'ml-analysis-overview',
+      'insights',
+      'recommendations',
+      'dashboard-summary',
+      'dashboard-trend',
+      'dashboard-correlation',
+      'dashboard-top-insight',
+      'dashboard-recommendations',
+      'dashboard-map',
+    ]
+    keys.forEach((key) => {
+      queryClient.invalidateQueries({ queryKey: [key] })
+    })
+  }
+
+  // 1. Fetch Categories & Dataset Schemas
   const categoriesQuery = useQuery({
     queryKey: ['categories'],
     queryFn: categoriesApi.getAll,
   })
 
-  // 2. Fetch Datasets with polling if any dataset is processing
+  const schemasQuery = useQuery({
+    queryKey: ['dataset-schemas'],
+    queryFn: datasetsApi.getSchemas,
+    retry: false,
+  })
+
+  // 2. Fetch Datasets queue with polling if any dataset is processing
   const datasetsQuery = useQuery({
     queryKey: ['datasets'],
     queryFn: datasetsApi.getAll,
@@ -39,8 +69,6 @@ export function DataProcessingPage() {
   })
 
   const datasets = datasetsQuery.data?.results || []
-
-  // Default active dataset to the first one if not set
   const activeDataset = selectedDataset || datasets[0] || null
 
   // 3. Fetch Preview for Active Dataset
@@ -66,34 +94,67 @@ export function DataProcessingPage() {
       addToast({
         type: 'success',
         title: 'Berkas Berhasil Diunggah',
-        message: 'Berkas telah dimasukkan ke dalam antrean validasi data sektoral.',
+        message: 'Berkas telah diverifikasi. Klik "Proses & Simpan Data" untuk menyimpan ke database.',
       })
     },
-    onError: () => {
+    onError: (err) => {
       addToast({
         type: 'danger',
         title: 'Gagal Mengunggah',
-        message: 'Terjadi kesalahan saat mengunggah berkas. Periksa koneksi Anda.',
+        message: err?.response?.data?.detail || 'Terjadi kesalahan saat mengunggah berkas.',
+      })
+    },
+  })
+
+  const manualInputMutation = useMutation({
+    mutationFn: (payload) => datasetsApi.submitManual(payload),
+    onSuccess: (res) => {
+      invalidateDownstreamPipeline()
+      if (res?.dataset) {
+        setSelectedDataset(res.dataset)
+      }
+      setPipelineResult({
+        rowsSaved: res?.rows_saved || 1,
+        recommendations: res?.recommendations || {},
+      })
+      addToast({
+        type: 'success',
+        title: 'Data Baru Tersimpan & Tersinkron',
+        message: 'Data muncul di Data Table, Analisis, Insight, dan Rekomendasi.',
+      })
+    },
+    onError: (err) => {
+      addToast({
+        type: 'danger',
+        title: 'Gagal Menyimpan Data',
+        message: err?.response?.data?.detail || 'Periksa kembali data yang diinputkan.',
       })
     },
   })
 
   const processMutation = useMutation({
     mutationFn: (id) => datasetsApi.processDataset(id),
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['datasets'] })
+    onSuccess: (res) => {
+      invalidateDownstreamPipeline()
+      if (res?.dataset) {
+        setSelectedDataset(res.dataset)
+      }
       queryClient.invalidateQueries({ queryKey: ['dataset-preview', activeDataset?.id] })
+      setPipelineResult({
+        rowsSaved: res?.rows_saved || 0,
+        recommendations: res?.recommendations || {},
+      })
       addToast({
         type: 'success',
         title: 'Data Berhasil Diproses',
-        message: 'Data sektoral telah diverifikasi dan disimpan ke repositori analitik.',
+        message: `${res?.rows_saved || 0} baris disimpan dan disinkronkan ke Analisis, Insight & Rekomendasi.`,
       })
     },
-    onError: () => {
+    onError: (err) => {
       addToast({
         type: 'danger',
         title: 'Gagal Memproses Data',
-        message: 'Terjadi kesalahan sistem saat memproses data.',
+        message: err?.response?.data?.detail || 'Terjadi kesalahan sistem saat memproses data.',
       })
     },
   })
@@ -118,18 +179,18 @@ export function DataProcessingPage() {
   const syncSidatinMutation = useMutation({
     mutationFn: datasetsApi.syncSidatin,
     onSuccess: (res) => {
-      queryClient.invalidateQueries({ queryKey: ['datasets'] })
+      invalidateDownstreamPipeline()
       addToast({
         type: 'success',
         title: 'Sinkronisasi SIDATIN Berhasil',
-        message: `${res.syncedRecords || 142} rekaman berhasil disinkronkan dari sidatin.dumaikota.go.id.`,
+        message: `${res.syncedRecords || 0} rekomendasi tersinkronisasi dari database.`,
       })
     },
     onError: () => {
       addToast({
         type: 'danger',
         title: 'Sinkronisasi Gagal',
-        message: 'Tidak dapat terhubung ke server SIDATIN Kota Dumai.',
+        message: 'Tidak dapat menjalankan sinkronisasi database saat ini.',
       })
     },
   })
@@ -164,13 +225,11 @@ export function DataProcessingPage() {
             <Badge variant="info" size="xs">Admin & Operator</Badge>
           </div>
           <p className="text-xs text-gray-500 mt-1">
-            Import, validasi skema, dan kelola alur data statistik sektoral Kota Dumai
+            Input data baru atau unggah berkas untuk diteruskan ke Data Table, Analisis, Insight, dan Rekomendasi
           </p>
         </div>
 
-        {/* Action Controls */}
         <div className="flex items-center gap-2.5">
-          {/* Sinkronisasi SIDATIN Button (Khusus Admin) */}
           {user?.role === 'admin' && (
             <Button
               variant="secondary"
@@ -196,16 +255,73 @@ export function DataProcessingPage() {
         </div>
       </div>
 
-      {/* 2. File Upload Dropzone */}
+      {/* Pipeline Sync Banner */}
+      {pipelineResult && (
+        <div className="p-4 rounded-xl bg-emerald-50/80 border border-emerald-200 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+          <div className="flex items-start gap-2.5">
+            <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
+            <div className="text-xs text-emerald-900">
+              <p className="font-semibold">
+                {pipelineResult.rowsSaved} baris data baru berhasil disimpan ke database & seluruh modul telah diperbarui.
+              </p>
+              <p className="text-[11px] text-emerald-700 mt-0.5">
+                Rekomendasi: {pipelineResult.recommendations?.jumlah_rekomendasi ?? 0} total (
+                {pipelineResult.recommendations?.dibuat ?? 0} baru,{' '}
+                {pipelineResult.recommendations?.diperbarui ?? 0} diperbarui).
+              </p>
+            </div>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <Link
+              to="/data-table"
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-white border border-emerald-200 text-xs font-medium text-emerald-800 hover:bg-emerald-100/60"
+            >
+              <span>Data Table</span>
+              <ArrowRight className="w-3 h-3" />
+            </Link>
+            <Link
+              to="/analisis-data"
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-white border border-emerald-200 text-xs font-medium text-emerald-800 hover:bg-emerald-100/60"
+            >
+              <span>Analisis</span>
+              <ArrowRight className="w-3 h-3" />
+            </Link>
+            <Link
+              to="/insight"
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-white border border-emerald-200 text-xs font-medium text-emerald-800 hover:bg-emerald-100/60"
+            >
+              <span>Insight</span>
+              <ArrowRight className="w-3 h-3" />
+            </Link>
+            <Link
+              to="/rekomendasi"
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-emerald-600 text-xs font-medium text-white hover:bg-emerald-700"
+            >
+              <span>Rekomendasi</span>
+              <ArrowRight className="w-3 h-3" />
+            </Link>
+          </div>
+        </div>
+      )}
+
+      {/* 2. Manual Data Entry Form */}
+      <ManualInputCard
+        schemas={schemasQuery.data?.schemas || []}
+        wilayah={schemasQuery.data?.wilayah || []}
+        onSubmitManual={(payload) => manualInputMutation.mutateAsync(payload)}
+        isSubmitting={manualInputMutation.isPending}
+      />
+
+      {/* 3. File Upload Dropzone */}
       <FileDropzone
         categories={categoriesQuery.data?.results || []}
+        schemas={schemasQuery.data?.schemas || []}
         onUpload={handleUpload}
         isUploading={uploadMutation.isPending}
       />
 
-      {/* 3. Main Workspace: Queue & Inspection Split */}
+      {/* 4. Main Workspace: Queue & Inspection Split */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-        {/* Left Column: Processing Queue (5 Cols) */}
         <div className="lg:col-span-5">
           <ProcessingQueue
             datasets={datasets}
@@ -218,9 +334,7 @@ export function DataProcessingPage() {
           />
         </div>
 
-        {/* Right Column: Preview & Match Report (7 Cols) */}
         <div className="lg:col-span-7 space-y-6">
-          {/* Preview Component */}
           <DatasetPreview
             previewData={previewQuery.data}
             isLoading={previewQuery.isLoading}
@@ -233,7 +347,6 @@ export function DataProcessingPage() {
             onDelete={() => handlePromptDelete(activeDataset)}
           />
 
-          {/* Schema Match Report */}
           <MatchReport
             reportData={matchReportQuery.data}
             isLoading={matchReportQuery.isLoading}

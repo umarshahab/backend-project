@@ -5,6 +5,14 @@ export const datasetsApi = {
     const res = await apiClient.get('/datasets/')
     return res.data
   },
+  getSchemas: async () => {
+    const res = await apiClient.get('/datasets/schema/')
+    return res.data
+  },
+  submitManual: async (payload) => {
+    const res = await apiClient.post('/datasets/manual/', payload)
+    return res.data
+  },
   upload: async (formData, onProgress) => {
     const res = await apiClient.post('/datasets/upload', formData, {
       headers: { 'Content-Type': 'multipart/form-data' },

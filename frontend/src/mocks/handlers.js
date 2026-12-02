@@ -748,5 +748,61 @@ export const handlers = [
   // --- INSIGHTS ENDPOINTS (Tahap 7) ---
   http.get('/api/insights', handleGetInsights),
   http.get('/api/insights/', handleGetInsights),
+
+  // --- DATASET SCHEMA & MANUAL INPUT ---
+  http.get('/api/datasets/schema/', () => {
+    return HttpResponse.json({
+      schemas: [
+        {
+          key: 'bantuan_sosial',
+          label: 'Bantuan Sosial',
+          category: 'Sosial',
+          has_year: false,
+          wilayah_levels: ['KELURAHAN', 'KECAMATAN'],
+          default_wilayah_level: 'KELURAHAN',
+          key_fields: ['kode_wilayah'],
+          template_columns: ['kode_wilayah', 'jumlah_pbi_jk', 'jumlah_bansos_pkh', 'jumlah_bansos_sembako'],
+          fields: [
+            { key: 'jumlah_pbi_jk', label: 'Jumlah PBI-JK', type: 'integer', required: false },
+            { key: 'jumlah_bansos_pkh', label: 'Jumlah Bansos PKH', type: 'integer', required: false },
+            { key: 'jumlah_bansos_sembako', label: 'Jumlah Bansos Sembako', type: 'integer', required: false },
+          ],
+        },
+      ],
+      wilayah: [
+        { kode_wilayah: '1472011006', nama_wilayah: 'PURNAMA', tingkat_wilayah: 'KELURAHAN' },
+      ],
+    })
+  }),
+
+  http.post('/api/datasets/manual/', async ({ request }) => {
+    const body = await request.json()
+    return HttpResponse.json(
+      {
+        success: true,
+        message: 'Data baru berhasil disimpan.',
+        rows_saved: 1,
+        dataset: {
+          id: Date.now(),
+          name: `Input Manual - ${body.dataset}`,
+          type: 'manual',
+          size: '1 baris',
+          category: 'Sosial',
+          uploader: 'Admin',
+          timeAgo: 'Baru saja',
+          status: 'success',
+          progress: 100,
+          rows: 1,
+        },
+        recommendations: {
+          success: true,
+          jumlah_rekomendasi: 24,
+          dibuat: 0,
+          diperbarui: 24,
+        },
+      },
+      { status: 201 }
+    )
+  }),
 ]
 

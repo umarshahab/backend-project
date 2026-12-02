@@ -4,6 +4,7 @@ import json
 
 import pandas as pd
 
+from django.core.cache import cache
 from rest_framework.decorators import (
     api_view,
     permission_classes,
@@ -28,6 +29,9 @@ from ml_models.engine import (
 
 
 logger = logging.getLogger(__name__)
+
+ANALYSIS_OVERVIEW_CACHE_KEY = "analysis:overview:v1"
+ANALYSIS_CACHE_TTL = 60
 
 
 # ============================================================
@@ -57,6 +61,160 @@ def dataframe_to_records(data):
     return data
 
 
+def build_cluster_profile(df_kelurahan, hasil_cluster):
+    """
+    Menghitung distribusi dan profil deskriptif
+    K-Means D-Residual K2 untuk halaman Insight.
+    Tidak membuat atau menyimpan rekomendasi.
+    """
+
+    kolom_numerik = [
+        "penduduk_jumlah_penduduk",
+        "bansos_pbi_jk",
+        "bansos_pkh",
+        "bansos_sembako",
+        "disabilitas_grand_total",
+    ]
+
+    kolom_wajib = [
+        "kode_wilayah",
+        "cluster_d_k2",
+    ]
+
+    for kolom in kolom_wajib:
+        if kolom not in hasil_cluster.columns:
+            raise ValueError(
+                f"Kolom hasil cluster tidak tersedia: {kolom}"
+            )
+
+    for kolom in ["kode_wilayah", *kolom_numerik]:
+        if kolom not in df_kelurahan.columns:
+            raise ValueError(
+                f"Kolom data kelurahan tidak tersedia: {kolom}"
+            )
+
+    if hasil_cluster["kode_wilayah"].duplicated().any():
+        raise ValueError("Kode wilayah cluster duplikat.")
+
+    df = df_kelurahan.merge(
+        hasil_cluster[["kode_wilayah", "cluster_d_k2"]],
+        on="kode_wilayah",
+        how="left",
+        validate="one_to_one",
+    )
+
+    if df["cluster_d_k2"].isna().any():
+        raise ValueError(
+            "Ada kelurahan yang belum memiliki cluster."
+        )
+
+    for kolom in kolom_numerik:
+        df[kolom] = pd.to_numeric(
+            df[kolom], errors="coerce"
+        )
+
+    if df[kolom_numerik].isna().any().any():
+        raise ValueError(
+            "Data numerik profil cluster tidak lengkap."
+        )
+
+    if (df["penduduk_jumlah_penduduk"] <= 0).any():
+        raise ValueError("Jumlah penduduk harus lebih dari nol.")
+
+    indikator = {
+        "bansos_pbi_jk": "PBI-JK",
+        "bansos_pkh": "PKH",
+        "bansos_sembako": "Sembako",
+        "disabilitas_grand_total": "Disabilitas",
+    }
+
+    # Hitung rasio per 1.000 penduduk.
+    for kolom in indikator:
+        df[f"{kolom}_per_1000"] = (
+            df[kolom] /
+            df["penduduk_jumlah_penduduk"]
+        ) * 1000
+
+    kolom_profil = [
+        "penduduk_jumlah_penduduk",
+        *[f"{kolom}_per_1000" for kolom in indikator],
+    ]
+
+    grouped = df.groupby("cluster_d_k2", sort=True)
+
+    mean = grouped[kolom_profil].mean().round(2)
+    median = grouped[kolom_profil].median().round(2)
+    counts = grouped.size()
+
+    jumlah_kelurahan = len(df)
+    profil = []
+
+    for cluster in counts.index:
+        jumlah = int(counts.loc[cluster])
+
+        rata_rata = {}
+        nilai_median = {}
+
+        for kolom in kolom_profil:
+            nama = indikator.get(
+                kolom.replace("_per_1000", ""),
+                "Jumlah penduduk"
+            )
+
+            key = (
+                "jumlah_penduduk"
+                if kolom == "penduduk_jumlah_penduduk"
+                else kolom.replace("_per_1000", "")
+            )
+
+            satuan = (
+                "jiwa"
+                if kolom == "penduduk_jumlah_penduduk"
+                else "per_1000_penduduk"
+            )
+
+            rata_rata[key] = {
+                "nilai": float(mean.loc[cluster, kolom]),
+                "label": nama,
+                "satuan": satuan,
+            }
+
+            nilai_median[key] = float(
+                median.loc[cluster, kolom]
+            )
+
+        profil.append({
+            "cluster": str(cluster),
+            "jumlah_kelurahan": jumlah,
+            "persentase": round(
+                jumlah / jumlah_kelurahan * 100, 2
+            ),
+            "rata_rata": rata_rata,
+            "median": nilai_median,
+        })
+
+    return {
+        "metode": "K-Means D-Residual K2",
+        "jumlah_kelurahan": jumlah_kelurahan,
+        "jumlah_cluster": len(profil),
+        "distribusi": [
+            {
+                "cluster": item["cluster"],
+                "jumlah": item["jumlah_kelurahan"],
+                "persentase": item["persentase"],
+            }
+            for item in profil
+        ],
+        "profil": profil,
+        "keterangan": (
+            "Profil cluster merupakan statistik deskriptif "
+            "kelompok kelurahan. Label cluster bukan tingkat "
+            "kemiskinan atau penetapan prioritas."
+        ),
+    }
+
+
+
 # ============================================================
 # ANALYSIS OVERVIEW
 # ============================================================
@@ -75,12 +233,22 @@ def analysis_overview(request):
     """
 
     try:
+        force_refresh = (
+            request.query_params.get("refresh") in ("1", "true")
+            or request.query_params.get("force") in ("1", "true")
+        )
+
+        if not force_refresh:
+            cached_payload = cache.get(ANALYSIS_OVERVIEW_CACHE_KEY)
+            if cached_payload is not None:
+                return Response(cached_payload)
 
         # ----------------------------------------------------
-        # 1. VALIDASI DATA KELURAHAN
+        # 1. VALIDASI DATA KELURAHAN (SATU QUERY SAJA)
         # ----------------------------------------------------
 
-        readiness = get_data_kesiapan()
+        df_kelurahan = get_data_kelurahan()
+        readiness = get_data_kesiapan(df=df_kelurahan)
 
         if not readiness["siap"]:
             return Response({
@@ -90,8 +258,6 @@ def analysis_overview(request):
                 ),
                 "kesiapan_data": readiness,
             }, status=status.HTTP_422_UNPROCESSABLE_ENTITY)
-
-        df_kelurahan = get_data_kelurahan()
 
         # ----------------------------------------------------
         # 2. MEMUAT MODEL ML
@@ -161,17 +327,23 @@ def analysis_overview(request):
             for cluster, jumlah in distribusi.items()
         }
 
+        # 6A. PROFIL KARAKTERISTIK CLUSTER
+
+        profil_cluster = build_cluster_profile(
+            df_kelurahan,
+            hasil_cluster,
+        )
+
         # ----------------------------------------------------
-        # 7. DATA IMUNISASI
+        # 7. DATA IMUNISASI (SATU QUERY SAJA)
         # ----------------------------------------------------
 
+        df_imunisasi = get_data_imunisasi()
         readiness_imunisasi = (
-            get_data_kesiapan_imunisasi()
+            get_data_kesiapan_imunisasi(df=df_imunisasi)
         )
 
         if readiness_imunisasi["siap"]:
-            df_imunisasi = get_data_imunisasi()
-
             hasil_imunisasi = dataframe_to_records(
                 df_imunisasi
             )
@@ -195,7 +367,7 @@ def analysis_overview(request):
         # 9. RESPONSE API
         # ----------------------------------------------------
 
-        return Response({
+        payload = {
 
             "success": True,
 
@@ -260,13 +432,14 @@ def analysis_overview(request):
                 ),
             },
 
-            # ------------------------------------------------
-            # HASIL CLUSTER
-            # ------------------------------------------------
-
+            # HASIL CLUSTER 
             "hasil_cluster": dataframe_to_records(
                 hasil_cluster
             ),
+
+            # PROFIL KARAKTERISTIK CLUSTER
+
+            "profil_cluster": profil_cluster,
 
             # ------------------------------------------------
             # STATISTIK DESKRIPTIF
@@ -361,7 +534,11 @@ def analysis_overview(request):
 
             ],
 
-        })
+        }
+
+        cache.set(ANALYSIS_OVERVIEW_CACHE_KEY, payload, ANALYSIS_CACHE_TTL)
+
+        return Response(payload)
 
     except (ValueError, TypeError, KeyError) as exc:
 

@@ -1,14 +1,15 @@
 import React, { useState, useCallback } from 'react'
 import { useDropzone } from 'react-dropzone'
-import { UploadCloud, FileSpreadsheet, AlertCircle, CheckCircle2, X } from 'lucide-react'
+import { UploadCloud, FileSpreadsheet, AlertCircle, CheckCircle2, X, Download } from 'lucide-react'
 import { Button } from '@/components/ui/Button'
 import { cn } from '@/utils/cn'
 
 const MAX_FILE_SIZE = 15 * 1024 * 1024 // 15MB
 
-export function FileDropzone({ onUpload, isUploading, categories = [] }) {
+export function FileDropzone({ onUpload, isUploading, categories = [], schemas = [] }) {
   const [selectedFile, setSelectedFile] = useState(null)
   const [selectedCategory, setSelectedCategory] = useState(categories[0]?.name || 'Kependudukan')
+  const [selectedDataset, setSelectedDataset] = useState('')
   const [errorMsg, setErrorMsg] = useState('')
   const [uploadPercent, setUploadPercent] = useState(0)
 
@@ -48,6 +49,9 @@ export function FileDropzone({ onUpload, isUploading, categories = [] }) {
     const formData = new FormData()
     formData.append('file', selectedFile)
     formData.append('category', selectedCategory)
+    if (selectedDataset) {
+      formData.append('dataset', selectedDataset)
+    }
 
     try {
       await onUpload(formData, (percent) => setUploadPercent(percent))
@@ -72,18 +76,37 @@ export function FileDropzone({ onUpload, isUploading, categories = [] }) {
     return parseFloat((bytes / Math.pow(k, i)).toFixed(1)) + ' ' + sizes[i]
   }
 
+  const handleDownloadTemplate = () => {
+    const target =
+      schemas.find((s) => s.key === selectedDataset) ||
+      schemas.find((s) => s.category === selectedCategory) ||
+      schemas[0]
+    if (!target) return
+
+    const csvContent = `${target.template_columns.join(',')}\n`
+    const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' })
+    const url = window.URL.createObjectURL(blob)
+    const link = document.createElement('a')
+    link.href = url
+    link.download = `template_${target.key}.csv`
+    document.body.appendChild(link)
+    link.click()
+    link.remove()
+    window.URL.revokeObjectURL(url)
+  }
+
   return (
     <div className="bg-white rounded-card border border-surface-border p-5 shadow-card space-y-4">
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
         <div>
           <h3 className="text-sm font-bold text-gray-900 tracking-tight">Unggah Berkas Sektoral</h3>
           <p className="text-xs text-gray-500">Mendukung format .csv, .xls, .xlsx hingga 15MB</p>
         </div>
 
-        {/* Category selector */}
-        <div className="flex items-center gap-2">
+        {/* Category & Dataset target selectors */}
+        <div className="flex flex-wrap items-center gap-2">
           <label htmlFor="category-select" className="text-xs font-semibold text-gray-700 whitespace-nowrap">
-            Kategori Sektor:
+            Kategori:
           </label>
           <select
             id="category-select"
@@ -98,6 +121,35 @@ export function FileDropzone({ onUpload, isUploading, categories = [] }) {
               </option>
             ))}
           </select>
+
+          {schemas.length > 0 && (
+            <select
+              aria-label="Target Tabel Dataset"
+              value={selectedDataset}
+              onChange={(e) => setSelectedDataset(e.target.value)}
+              disabled={isUploading}
+              className="px-2.5 py-1.5 bg-slate-50 border border-gray-200 rounded-lg text-xs font-medium text-gray-800 focus:outline-none focus:ring-2 focus:ring-primary/20"
+            >
+              <option value="">Deteksi Otomatis Skema</option>
+              {schemas.map((s) => (
+                <option key={s.key} value={s.key}>
+                  {s.label}
+                </option>
+              ))}
+            </select>
+          )}
+
+          {schemas.length > 0 && (
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              leftIcon={Download}
+              onClick={handleDownloadTemplate}
+            >
+              Template CSV
+            </Button>
+          )}
         </div>
       </div>
 

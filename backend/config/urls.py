@@ -29,6 +29,8 @@ urlpatterns = [
     path("api/auth/", include("authentication.urls")),
     path("api/users/", include("authentication.user_urls")),
 
+    path("api/insights/", include("dashboard.insight_urls")),
+
     path("api/prediction/", include("prediction.urls")),
     path("api/analysis/", include("analysis.urls")),
 
@@ -42,7 +44,7 @@ urlpatterns = [
     ),
 
     path(
-    "api/recommendations/",
-    include("dashboard.recommendation_urls"),
-),
+        "api/recommendations/",
+        include("dashboard.recommendation_urls"),
+    ),
 ]

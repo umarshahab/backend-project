@@ -9,15 +9,19 @@ import { MOCK_USERS } from '@/mocks/mockData'
 
 vi.mock('react-chartjs-2', async () => {
   const React = await import('react')
+  const MockBar = React.forwardRef(function MockBar(props, ref) {
+    return <div ref={ref} data-testid="mock-insight-bar-chart">Mock Bar Chart Canvas</div>
+  })
   const MockLine = React.forwardRef(function MockLine(props, ref) {
     return <div ref={ref} data-testid="mock-trend-chart">Mock Line Chart Canvas</div>
   })
   return {
+    Bar: MockBar,
     Line: MockLine,
   }
 })
 
-describe('InsightPage (Tahap 7)', () => {
+describe('InsightPage (Terintegrasi Model & Database)', () => {
   let queryClient
 
   beforeEach(() => {
@@ -39,7 +43,7 @@ describe('InsightPage (Tahap 7)', () => {
     }
   })
 
-  it('renders header, role badge, filters, and 4 executive KPI cards', async () => {
+  it('renders header, filters, and 4 real KPI cards from backend payload', async () => {
     render(
       <QueryClientProvider client={queryClient}>
         <MemoryRouter>
@@ -53,16 +57,15 @@ describe('InsightPage (Tahap 7)', () => {
     expect(screen.getByRole('button', { name: /Ekspor Insight/i })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: /Segarkan/i })).toBeInTheDocument()
 
-    // 4 Executive KPI Cards
     await waitFor(() => {
-      expect(screen.getByText(/Wilayah Konsentrasi Kritis/i)).toBeInTheDocument()
-      expect(screen.getByText(/Rasio Kemajuan Tahunan/i)).toBeInTheDocument()
-      expect(screen.getByText(/Cakupan Intervensi Sosial/i)).toBeInTheDocument()
-      expect(screen.getByText(/Indeks Disparitas Wilayah/i)).toBeInTheDocument()
+      expect(screen.getByText(/Distribusi Klaster K-Means/i)).toBeInTheDocument()
+      expect(screen.getByText(/Kelurahan Outlier \(IQR & MAD\)/i)).toBeInTheDocument()
+      expect(screen.getByText(/Kerusakan Ruang Kelas SD/i)).toBeInTheDocument()
+      expect(screen.getByText(/Pertumbuhan Penduduk/i)).toBeInTheDocument()
     })
   })
 
-  it('renders AI executive synthesis narrative card and handles send to recommendations', async () => {
+  it('renders synthesis narrative card and handles send to recommendations', async () => {
     render(
       <QueryClientProvider client={queryClient}>
         <MemoryRouter>
@@ -73,11 +76,11 @@ describe('InsightPage (Tahap 7)', () => {
 
     await waitFor(() => {
       expect(
-        screen.getByText(/Sintesis Eksekutif & Narasi Kebijakan AI/i)
+        screen.getByText(/Sintesis Analitik Model & Database Sektoral/i)
       ).toBeInTheDocument()
       expect(
         screen.getByRole('button', { name: /Kirim Temuan ke Rekomendasi/i })
-      ).toBeInTheDocument()
+      ).toBeEnabled()
     })
 
     const sendButton = screen.getByRole('button', { name: /Kirim Temuan ke Rekomendasi/i })
@@ -90,7 +93,7 @@ describe('InsightPage (Tahap 7)', () => {
     })
   })
 
-  it('renders 5-year trend visualizer and sectoral breakdown cards', async () => {
+  it('renders cluster comparison chart, sector breakdown, and kelurahan table', async () => {
     render(
       <QueryClientProvider client={queryClient}>
         <MemoryRouter>
@@ -101,14 +104,15 @@ describe('InsightPage (Tahap 7)', () => {
 
     await waitFor(() => {
       expect(
-        screen.getByText(/Tren Historis 5 Tahun \(2021–2025\): Realisasi vs Target RPJMD/i)
+        screen.getByText(/Komparasi Indikator Model K-Means & Gap Pendidikan SD/i)
       ).toBeInTheDocument()
       expect(
         screen.getByText(/Temuan Kunci Sektoral & OPD Penanggung Jawab/i)
       ).toBeInTheDocument()
       expect(
-        screen.getByText(/Kantong Kemiskinan Terkonsentrasi di Dumai Barat/i)
+        screen.getByText(/Profil Kelurahan Hasil Klastering & Deteksi Outlier/i)
       ).toBeInTheDocument()
+      expect(screen.getByText('PURNAMA')).toBeInTheDocument()
     })
   })
 
@@ -120,6 +124,10 @@ describe('InsightPage (Tahap 7)', () => {
         </MemoryRouter>
       </QueryClientProvider>
     )
+
+    await waitFor(() => {
+      expect(screen.getByText(/C1: 11 \| C2: 25/i)).toBeInTheDocument()
+    })
 
     const refreshButton = screen.getByRole('button', { name: /Segarkan/i })
     fireEvent.click(refreshButton)

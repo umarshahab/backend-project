@@ -1,3 +1,226 @@
-from django.test import TestCase
+from types import SimpleNamespace
+from unittest.mock import patch
 
-# Create your tests here.
+import pandas as pd
+from django.core.cache import cache
+from django.test import SimpleTestCase
+from django.urls import resolve
+from rest_framework.test import APIRequestFactory, force_authenticate
+
+from analysis.views import analysis_overview
+from dashboard import insight_views, views as dashboard_views
+from prediction.views import prediction_cluster
+
+
+def _sample_kelurahan_df():
+    rows = []
+    for i in range(1, 37):
+        kec_idx = (i - 1) % 7 + 1
+        high_group = i <= 18
+        rows.append({
+            "kode_wilayah": f"14720{kec_idx}10{i:02d}",
+            "nama_sumber": f"KELURAHAN {i}",
+            "kecamatan_induk": f"KECAMATAN {kec_idx}",
+            "bansos_pbi_jk": (3500 + i * 120) if high_group else (200 + i * 10),
+            "bansos_pkh": (700 + i * 25) if high_group else (20 + i * 2),
+            "bansos_sembako": (900 + i * 30) if high_group else (35 + i * 3),
+            "disabilitas_grand_total": (85 + i * 3) if high_group else (5 + (i % 4)),
+            "penduduk_jumlah_penduduk": 5000 + i * 150,
+        })
+    return pd.DataFrame(rows)
+
+
+def _sample_imunisasi_df():
+    rows = [
+        {
+            "kode_wilayah": f"14720{i}",
+            "nama_wilayah": f"KECAMATAN {i}",
+            "tingkat_wilayah": "KECAMATAN",
+            "imunisasi_laki_laki": 100 + i * 5,
+            "imunisasi_perempuan": 95 + i * 4,
+            "total_bayi_terimunisasi": 195 + i * 9,
+        }
+        for i in range(1, 8)
+    ]
+    rows.append({
+        "kode_wilayah": "1472",
+        "nama_wilayah": "KOTA DUMAI",
+        "tingkat_wilayah": "KOTA",
+        "imunisasi_laki_laki": 800,
+        "imunisasi_perempuan": 760,
+        "total_bayi_terimunisasi": 1560,
+    })
+    return pd.DataFrame(rows)
+
+
+class InsightAndPerformanceTests(SimpleTestCase):
+    def setUp(self):
+        cache.clear()
+        self.factory = APIRequestFactory()
+        self.user = SimpleNamespace(is_authenticated=True, is_active=True)
+
+    def tearDown(self):
+        cache.clear()
+
+    def _auth_get(self, path, params=None):
+        request = self.factory.get(path, params or {})
+        force_authenticate(request, user=self.user)
+        return request
+
+    def test_insights_url_resolves_once(self):
+        match = resolve("/api/insights/")
+        self.assertEqual(match.url_name, "get-insights")
+
+        from config import urls as root_urls
+
+        insight_patterns = [
+            pattern for pattern in root_urls.urlpatterns
+            if str(pattern.pattern) == "api/insights/"
+        ]
+        self.assertEqual(len(insight_patterns), 1)
+
+    def test_get_insights_runs_single_query_and_uses_cache(self):
+        df = _sample_kelurahan_df()
+        df_imu = _sample_imunisasi_df()
+        kelurahan_calls = 0
+
+        def fake_query(sql):
+            nonlocal kelurahan_calls
+            if "FROM wilayah w" in sql and "bantuan_sosial" in sql:
+                kelurahan_calls += 1
+                return df.copy()
+            if "FROM imunisasi" in sql:
+                return df_imu.copy()
+            return pd.DataFrame()
+
+        mock_agg = {
+            "total": 12,
+            "baru": 4,
+            "tersimpan": 3,
+            "diterapkan": 4,
+            "diabaikan": 1,
+        }
+
+        with (
+            patch("prediction.data_adapter.execute_query", side_effect=fake_query),
+            patch("dashboard.models.Recommendation.objects.aggregate", return_value=mock_agg),
+        ):
+            resp1 = insight_views.get_insights(self._auth_get("/api/insights/"))
+            self.assertEqual(resp1.status_code, 200)
+            self.assertEqual(kelurahan_calls, 1)
+            self.assertEqual(resp1.data["jumlah_kelurahan"], 36)
+            self.assertEqual(len(resp1.data["daftar_kelurahan"]), 36)
+            self.assertEqual(len(resp1.data["profil_cluster"]), 2)
+            self.assertEqual(len(resp1.data["perbandingan_indikator"]), 5)
+            self.assertIn("ringkasan_outlier", resp1.data)
+            self.assertIn("ringkasan_sektoral", resp1.data)
+            self.assertIn("kpis", resp1.data)
+            self.assertIn("sintesisKebijakan", resp1.data)
+            self.assertIn("temuanSektor", resp1.data)
+            self.assertEqual(resp1.data["ringkasan_sektoral"]["rekomendasi_db"]["total"], 12)
+
+            # Warm cache hit must not hit DB again
+            resp2 = insight_views.get_insights(self._auth_get("/api/insights/"))
+            self.assertEqual(resp2.status_code, 200)
+            self.assertEqual(kelurahan_calls, 1)
+            self.assertEqual(resp2.data, resp1.data)
+
+            # Category filter reads from cached base payload without extra DB query
+            resp_filtered = insight_views.get_insights(
+                self._auth_get("/api/insights/", {"kategori": "Sosial"})
+            )
+            self.assertEqual(resp_filtered.status_code, 200)
+            self.assertEqual(kelurahan_calls, 1)
+            self.assertTrue(
+                all("Sosial" in item["kategori"] for item in resp_filtered.data["temuanSektor"])
+            )
+
+            # Explicit refresh runs 1 kelurahan DB query again
+            resp3 = insight_views.get_insights(
+                self._auth_get("/api/insights/", {"refresh": "1"})
+            )
+            self.assertEqual(resp3.status_code, 200)
+            self.assertEqual(kelurahan_calls, 2)
+
+    def test_get_insights_empty_data_returns_422(self):
+        with patch(
+            "prediction.data_adapter.execute_query",
+            return_value=pd.DataFrame(),
+        ):
+            resp = insight_views.get_insights(self._auth_get("/api/insights/"))
+            self.assertEqual(resp.status_code, 422)
+            self.assertFalse(resp.data["success"])
+
+    def test_analysis_overview_deduplicates_queries_and_caches(self):
+        df_kel = _sample_kelurahan_df()
+        df_imu = _sample_imunisasi_df()
+        call_count = 0
+
+        def fake_query(sql):
+            nonlocal call_count
+            call_count += 1
+            if "FROM imunisasi" in sql:
+                return df_imu.copy()
+            return df_kel.copy()
+
+        with patch("prediction.data_adapter.execute_query", side_effect=fake_query):
+            resp1 = analysis_overview(self._auth_get("/api/analysis/overview/"))
+            self.assertEqual(resp1.status_code, 200)
+            self.assertEqual(call_count, 2)
+            self.assertIn("profil_cluster", resp1.data)
+
+            resp2 = analysis_overview(self._auth_get("/api/analysis/overview/"))
+            self.assertEqual(resp2.status_code, 200)
+            self.assertEqual(call_count, 2)
+
+    def test_prediction_cluster_runs_single_query_and_caches(self):
+        df_kel = _sample_kelurahan_df()
+        call_count = 0
+
+        def fake_query(_sql):
+            nonlocal call_count
+            call_count += 1
+            return df_kel.copy()
+
+        with patch("prediction.data_adapter.execute_query", side_effect=fake_query):
+            resp1 = prediction_cluster(self._auth_get("/api/prediction/cluster/"))
+            self.assertEqual(resp1.status_code, 200)
+            self.assertEqual(call_count, 1)
+
+            resp2 = prediction_cluster(self._auth_get("/api/prediction/cluster/"))
+            self.assertEqual(resp2.status_code, 200)
+            self.assertEqual(call_count, 1)
+
+    def test_dashboard_regional_data_single_query_and_cached(self):
+        sample_rows = [
+            {
+                "kode_wilayah": "147201",
+                "nama_wilayah": "Dumai Barat",
+                "penduduk": 50000,
+                "laki_laki": 25500,
+                "perempuan": 24500,
+                "pbi_jk": 4000,
+                "pkh": 1000,
+                "sembako": 1500,
+                "rumah_sakit_umum": 1,
+                "rumah_sakit_khusus": 0,
+                "puskesmas_rawat_inap": 1,
+                "puskesmas_non_rawat_inap": 1,
+                "klinik_pratama": 3,
+                "posyandu": 20,
+                "jumlah_sekolah": 18,
+                "peserta_didik": 6200,
+            }
+        ]
+        with patch("dashboard.views.fetch_all", return_value=sample_rows) as mocked_fetch:
+            resp1 = dashboard_views.dashboard_summary(
+                self._auth_get("/api/dashboard/summary")
+            )
+            self.assertEqual(resp1.status_code, 200)
+            self.assertEqual(mocked_fetch.call_count, 1)
+
+            resp2 = dashboard_views.dashboard_top_insight(
+                self._auth_get("/api/dashboard/top-insight")
+            )
+            self.assertEqual(resp2.status_code, 200)
+            self.assertEqual(mocked_fetch.call_count, 1)

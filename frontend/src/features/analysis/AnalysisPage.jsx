@@ -39,7 +39,7 @@ export function AnalysisPage() {
   const chartRef = useRef(null)
   const { addToast } = useUIStore()
 
-  const [selectedQuestionId, setSelectedQuestionId] = useState('P3')
+  const [selectedQuestionId, setSelectedQuestionId] = useState('P1')
   const [showFullTables, setShowFullTables] = useState(false)
 
   const {
@@ -61,7 +61,10 @@ export function AnalysisPage() {
   const clusters = data?.hasil_cluster || []
   const statistics = data?.statistik_deskriptif || []
   const outlier = data?.outlier || {}
-  const questions = useMemo(() => data?.lima_pertanyaan || [], [data?.lima_pertanyaan])
+  const questions = useMemo(
+    () => data?.enam_pertanyaan || data?.lima_pertanyaan || [],
+    [data?.enam_pertanyaan, data?.lima_pertanyaan]
+  )
 
   const activeQuestion = useMemo(
     () => questions.find((q) => q.id === selectedQuestionId) || questions[0] || null,
@@ -69,22 +72,29 @@ export function AnalysisPage() {
   )
 
   const visualizerData = useMemo(() => {
-    if (!activeQuestion) return { labels: [], values: [], unitLabel: 'Nilai' }
+    if (!activeQuestion) {
+      return { labels: [], values: [], unitLabel: 'Nilai', unit: '', units: null }
+    }
 
     if (activeQuestion.id === 'P1') {
       const rows = activeQuestion.tabel || []
+      const unitMap = { jiwa: 'Jiwa', '%': '%', bayi: 'Bayi' }
       return {
         labels: rows.map((r) => r.indikator),
-        values: rows.map((r) => Math.abs(Number(r.spearman_rho || 0))),
-        unitLabel: '|Spearman ρ|',
+        values: rows.map((r) => Number(r.mean || 0)),
+        unitLabel: 'Nilai Rata-rata',
+        unit: '',
+        units: rows.map((r) => unitMap[r.satuan] || r.satuan || ''),
       }
     }
     if (activeQuestion.id === 'P2') {
       const rows = activeQuestion.tabel || []
       return {
         labels: rows.map((r) => r.indikator),
-        values: rows.map((r) => Number(r.importance_persen || 0)),
-        unitLabel: 'Importance (%)',
+        values: rows.map((r) => Math.abs(Number(r.spearman_rho || 0))),
+        unitLabel: '|Spearman ρ|',
+        unit: '(Koefisien ρ)',
+        units: null,
       }
     }
     if (activeQuestion.id === 'P3') {
@@ -93,38 +103,67 @@ export function AnalysisPage() {
         labels: Object.keys(dist).map((c) => `Cluster ${c}`),
         values: Object.values(dist).map((v) => Number(v || 0)),
         unitLabel: 'Jumlah Kelurahan',
+        unit: 'Kelurahan',
+        units: null,
       }
     }
     if (activeQuestion.id === 'P4') {
-      const rows = activeQuestion.tabel || []
+      const kelOut = activeQuestion.kelurahan_outlier || []
       return {
-        labels: rows.map((r) => r.nama_kecamatan),
-        values: rows.map((r) => Number(r.skor_wsm || 0)),
-        unitLabel: 'Skor WSM',
+        labels: kelOut.map((r) => r.nama_sumber || r.nama_kelurahan || '-'),
+        values: kelOut.map((r) => Number(r.jumlah_kondisi_terdeteksi || 0)),
+        unitLabel: 'Flag Outlier',
+        unit: 'Flag',
+        units: null,
+      }
+    }
+    if (activeQuestion.id === 'P5') {
+      const kecRows = activeQuestion.kecamatan_list || []
+      return {
+        labels: kecRows.map((r) => r.nama_kecamatan),
+        values: kecRows.map((r) => Number(r.jumlah_sinyal || 0)),
+        unitLabel: 'Sinyal Kesenjangan Gap',
+        unit: 'Sinyal',
+        units: null,
       }
     }
     const rows = activeQuestion.tabel || []
+    const sectorCounts = {}
+    rows.forEach((r) => {
+      const key = r.sektor || 'Lainnya'
+      sectorCounts[key] = (sectorCounts[key] || 0) + 1
+    })
     return {
-      labels: rows.map((r) => r.nama_sumber || r.nama_kelurahan || '-'),
-      values: rows.map((r) => Number(r.jumlah_kondisi_terdeteksi || 0)),
-      unitLabel: 'Flag Outlier',
+      labels: Object.keys(sectorCounts),
+      values: Object.values(sectorCounts),
+      unitLabel: 'Jumlah Rekomendasi',
+      unit: 'Rekomendasi',
+      units: null,
     }
   }, [activeQuestion, summary])
 
   const fourMetrics = useMemo(() => {
     if (!data?.success) return []
     const dist = summary?.distribusi_cluster || {}
+    let card4Label = 'Cakupan Kecamatan'
+    let card4Value = formatValue(summary.jumlah_kecamatan ?? 7)
+
+    if (activeQuestion?.id === 'P2') {
+      card4Label = 'Signifikan (BH p<0,05)'
+      card4Value = `${activeQuestion?.jumlah_signifikan_bh ?? 0} Uji`
+    } else if (activeQuestion?.id === 'P5') {
+      card4Label = 'Sinyal Kesenjangan'
+      card4Value = `${activeQuestion?.total_sinyal_gap ?? 0} Sinyal`
+    } else if (activeQuestion?.id === 'P6') {
+      card4Label = 'Rekomendasi Engine'
+      card4Value = `${activeQuestion?.jumlah_rekomendasi ?? 0} Usulan`
+    }
+
     return [
       { label: 'Kelurahan Dianalisis', value: formatValue(summary.jumlah_kelurahan ?? 0) },
       { label: 'Klaster C1 / C2 (AI)', value: `${dist.C1 ?? 0} / ${dist.C2 ?? 0}` },
       { label: 'Outlier (IQR/MAD)', value: `${summary.jumlah_kelurahan_outlier ?? 0} Kel` },
-      {
-        label: activeQuestion?.id === 'P2' ? 'R² MLR (Bersyarat)' : 'Cakupan Kecamatan',
-        value:
-          activeQuestion?.id === 'P2'
-            ? formatValue(activeQuestion?.r2_mlr ?? 0)
-            : formatValue(summary.jumlah_kecamatan ?? 7),
-      },
+      { label: card4Label, value: card4Value },
     ]
   }, [data?.success, summary, activeQuestion])
 
@@ -221,7 +260,7 @@ export function AnalysisPage() {
 
               <div className="space-y-1.5">
                 <label htmlFor="select-question" className="block text-xs font-semibold text-gray-600">
-                  Pilih Fokus (5 Pertanyaan Detail)
+                  Pilih Fokus (6 Pertanyaan Penelitian)
                 </label>
                 <select
                   id="select-question"
@@ -229,11 +268,12 @@ export function AnalysisPage() {
                   onChange={(e) => setSelectedQuestionId(e.target.value)}
                   className="w-full px-3 py-2.5 rounded-lg border border-gray-300 text-xs font-medium text-gray-900 bg-white focus:outline-none focus:ring-2 focus:ring-primary/20"
                 >
-                  <option value="P1">1. Hubungan Indikator (Korelasi)</option>
-                  <option value="P2">2. Indikator Penting (RF & MLR Bersyarat)</option>
-                  <option value="P3">3. Pengelompokan Wilayah (AI K-Means)</option>
-                  <option value="P4">4. Prioritas Wilayah (WSM)</option>
-                  <option value="P5">5. Deteksi Pencilan / Outlier</option>
+                  <option value="P1">1. Integrasi Data & Statistik Deskriptif</option>
+                  <option value="P2">2. Hubungan Statistik (Pearson & Spearman + BH/Holm)</option>
+                  <option value="P3">3. Pengelompokan Kelurahan (K-Means AI)</option>
+                  <option value="P4">4. Deteksi Outlier (IQR & Modified Z-Score)</option>
+                  <option value="P5">5. Kesenjangan Kecamatan (Gap & Screening)</option>
+                  <option value="P6">6. Otomasi Insight, Rekomendasi & Kesimpulan</option>
                 </select>
               </div>
 
@@ -296,6 +336,8 @@ export function AnalysisPage() {
                     values={visualizerData.values}
                     height={230}
                     label={visualizerData.unitLabel}
+                    unit={visualizerData.unit}
+                    units={visualizerData.units}
                   />
                 ) : (
                   <div className="h-[230px] flex items-center justify-center text-xs text-gray-400">
@@ -321,25 +363,35 @@ export function AnalysisPage() {
             </div>
           </div>
 
-          {/* 5 PERTANYAAN DETAIL — INTERACTIVE TABS RINGKAS */}
+          {/* 6 PERTANYAAN PENELITIAN — INTERACTIVE TABS RINGKAS */}
           {activeQuestion && (
             <div className="rounded-2xl border border-gray-200 bg-white p-5 space-y-4 shadow-2xs">
               <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-gray-100">
                 <div className="flex flex-wrap gap-1.5">
-                  {questions.map((q) => (
-                    <button
-                      key={q.id}
-                      type="button"
-                      onClick={() => setSelectedQuestionId(q.id)}
-                      className={`px-3 py-1.5 rounded-lg text-xs font-semibold border transition-colors ${
-                        q.id === activeQuestion.id
-                          ? 'bg-primary text-white border-primary'
-                          : 'bg-slate-50 text-gray-700 border-gray-200 hover:bg-gray-100'
-                      }`}
-                    >
-                      {q.id}: {q.id === 'P3' ? 'Klaster AI' : q.metode.split(' ')[0]}
-                    </button>
-                  ))}
+                  {questions.map((q) => {
+                    const tabLabels = {
+                      P1: 'P1: Deskriptif',
+                      P2: 'P2: Korelasi',
+                      P3: 'P3: Klaster AI',
+                      P4: 'P4: Outlier',
+                      P5: 'P5: Gap & Screening',
+                      P6: 'P6: Engine Rekomendasi',
+                    }
+                    return (
+                      <button
+                        key={q.id}
+                        type="button"
+                        onClick={() => setSelectedQuestionId(q.id)}
+                        className={`px-3 py-1.5 rounded-lg text-xs font-semibold border transition-colors ${
+                          q.id === activeQuestion.id
+                            ? 'bg-primary text-white border-primary'
+                            : 'bg-slate-50 text-gray-700 border-gray-200 hover:bg-gray-100'
+                        }`}
+                      >
+                        {tabLabels[q.id] || q.id}
+                      </button>
+                    )
+                  })}
                 </div>
                 <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-gray-700">
                   {activeQuestion.id === 'P3' ? (
@@ -362,145 +414,138 @@ export function AnalysisPage() {
 
               {/* Compact Question-Specific Table */}
               <div className="overflow-x-auto rounded-lg border border-gray-100">
-                {activeQuestion.id === 'P1' && (
-                  <table className="w-full text-xs text-left">
-                    <thead className="bg-gray-50 text-gray-600">
-                      <tr>
-                        <th className="px-3 py-2 font-semibold">Indikator</th>
-                        <th className="px-3 py-2 font-semibold text-right">Spearman ρ</th>
-                        <th className="px-3 py-2 font-semibold text-right">Pearson r</th>
-                        <th className="px-3 py-2 font-semibold">Arah & Kekuatan</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-gray-100">
-                      {(activeQuestion.tabel || []).map((row) => (
-                        <tr key={row.kolom}>
-                          <td className="px-3 py-2 font-medium text-gray-800">{row.indikator}</td>
-                          <td className="px-3 py-2 text-right font-mono">{row.spearman_rho}</td>
-                          <td className="px-3 py-2 text-right font-mono">{row.pearson_r}</td>
-                          <td className="px-3 py-2">
-                            <Badge variant="neutral" size="xs">{row.arah} • {row.kekuatan}</Badge>
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                )}
+                {['P1', 'P2', 'P3', 'P4', 'P5'].includes(activeQuestion.id) && (() => {
+                  const kecColumns = (activeQuestion.kecamatan_list || []).map((k) =>
+                    typeof k === 'string' ? k : k.nama_kecamatan
+                  )
 
-                {activeQuestion.id === 'P2' && (
-                  <table className="w-full text-xs text-left">
-                    <thead className="bg-gray-50 text-gray-600">
-                      <tr>
-                        <th className="px-3 py-2 font-semibold">Indikator</th>
-                        <th className="px-3 py-2 font-semibold text-right">RF Importance (%)</th>
-                        <th className="px-3 py-2 font-semibold text-right">Koefisien MLR (Standar)</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-gray-100">
-                      {(activeQuestion.tabel || []).map((row) => (
-                        <tr key={row.kolom}>
-                          <td className="px-3 py-2 font-medium text-gray-800">{row.indikator}</td>
-                          <td className="px-3 py-2 text-right font-mono">{row.importance_persen}%</td>
-                          <td className="px-3 py-2 text-right font-mono">{row.koefisien_mlr_standar}</td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                )}
+                  const renderMatrixCell = (row, rawVal) => {
+                    if (rawVal === null || rawVal === undefined || rawVal === '') return '-'
+                    if (row.satuan === 'status') {
+                      const isAlert =
+                        rawVal === 'GAP_DAN_OUTLIER_TERAMATI' ||
+                        rawVal === 'HANYA_GAP_TERAMATI'
+                      return (
+                        <Badge variant={isAlert ? 'warning' : 'neutral'} size="xs">
+                          {rawVal}
+                        </Badge>
+                      )
+                    }
+                    if (row.satuan === 'cluster') {
+                      return (
+                        <Badge
+                          variant={rawVal === 'C1' ? 'info' : rawVal === 'C2' ? 'success' : 'neutral'}
+                          size="xs"
+                        >
+                          {rawVal}
+                        </Badge>
+                      )
+                    }
+                    if (row.satuan === 'text') {
+                      return <span className="text-[11px] text-amber-800">{String(rawVal)}</span>
+                    }
+                    if (rawVal === '-') return '-'
+                    const numVal = Number(rawVal)
+                    if (!Number.isFinite(numVal)) return String(rawVal)
+                    if (row.satuan === 'corr') return numVal.toFixed(3)
+                    if (row.satuan === 'pp' && numVal > 0) return `+${formatValue(numVal)}`
+                    return formatValue(numVal)
+                  }
 
-                {activeQuestion.id === 'P3' && (
-                  <table className="w-full text-xs text-left">
-                    <thead className="bg-gray-50 text-gray-600">
-                      <tr>
-                        <th className="px-3 py-2 font-semibold">Cluster</th>
-                        <th className="px-3 py-2 font-semibold text-right">Kelurahan</th>
-                        <th className="px-3 py-2 font-semibold text-right">Rata2 Penduduk</th>
-                        <th className="px-3 py-2 font-semibold text-right">PBI-JK /1000</th>
-                        <th className="px-3 py-2 font-semibold text-right">PKH /1000</th>
-                        <th className="px-3 py-2 font-semibold text-right">Sembako /1000</th>
-                        <th className="px-3 py-2 font-semibold text-right">Disabilitas /1000</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-gray-100">
-                      {(activeQuestion.tabel || []).map((row) => (
-                        <tr key={row.cluster}>
-                          <td className="px-3 py-2">
-                            <Badge variant={row.cluster === 'C1' ? 'info' : 'success'} size="xs">
-                              {row.cluster}
-                            </Badge>
-                          </td>
-                          <td className="px-3 py-2 text-right font-mono">
-                            {row.jumlah_kelurahan} ({row.persentase}%)
-                          </td>
-                          <td className="px-3 py-2 text-right font-mono">
-                            {formatValue(row.rata_rata?.jumlah_penduduk?.nilai)}
-                          </td>
-                          <td className="px-3 py-2 text-right font-mono">
-                            {formatValue(row.rata_rata?.bansos_pbi_jk?.nilai)}
-                          </td>
-                          <td className="px-3 py-2 text-right font-mono">
-                            {formatValue(row.rata_rata?.bansos_pkh?.nilai)}
-                          </td>
-                          <td className="px-3 py-2 text-right font-mono">
-                            {formatValue(row.rata_rata?.bansos_sembako?.nilai)}
-                          </td>
-                          <td className="px-3 py-2 text-right font-mono">
-                            {formatValue(row.rata_rata?.disabilitas_grand_total?.nilai)}
-                          </td>
+                  return (
+                    <table className="w-full text-xs text-left">
+                      <thead className="bg-gray-50 text-gray-600">
+                        <tr>
+                          <th className="px-3 py-2 font-semibold whitespace-nowrap">Indikator</th>
+                          <th className="px-3 py-2 font-semibold text-right whitespace-nowrap">Kota Dumai</th>
+                          {kecColumns.map((kec) => (
+                            <th key={kec} className="px-3 py-2 font-semibold text-right whitespace-nowrap">
+                              {kec}
+                            </th>
+                          ))}
                         </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                )}
+                      </thead>
+                      <tbody className="divide-y divide-gray-100">
+                        {(activeQuestion.tabel || []).map((row, rIdx) => (
+                          <tr key={row.kode || row.kolom || rIdx}>
+                            <td className="px-3 py-2 font-medium text-gray-800 whitespace-nowrap">
+                              {row.indikator}
+                            </td>
+                            <td
+                              className="px-3 py-2 text-right font-mono text-gray-700 whitespace-nowrap"
+                              title={
+                                row.satuan === 'corr'
+                                  ? `Pearson r: ${row.pearson_r} | p-BH: ${row.spearman_p_bh} | p-Holm: ${row.spearman_p_holm}`
+                                  : undefined
+                              }
+                            >
+                              {renderMatrixCell(row, row.kota)}
+                            </td>
+                            {kecColumns.map((kec) => {
+                              const val = row.nilai_kecamatan?.[kec]
+                              const numVal = Number(val)
+                              const highlightGap = row.satuan === 'pp' && Number.isFinite(numVal) && numVal > 0
+                              return (
+                                <td
+                                  key={kec}
+                                  className={`px-3 py-2 text-right font-mono ${
+                                    row.satuan === 'text' ? 'min-w-[140px]' : 'whitespace-nowrap'
+                                  } ${highlightGap ? 'text-amber-700 font-semibold' : 'text-gray-700'}`}
+                                >
+                                  {renderMatrixCell(row, val)}
+                                </td>
+                              )
+                            })}
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  )
+                })()}
 
-                {activeQuestion.id === 'P4' && (
-                  <table className="w-full text-xs text-left">
-                    <thead className="bg-gray-50 text-gray-600">
-                      <tr>
-                        <th className="px-3 py-2 font-semibold">Peringkat</th>
-                        <th className="px-3 py-2 font-semibold">Kecamatan</th>
-                        <th className="px-3 py-2 font-semibold text-right">Skor WSM</th>
-                        <th className="px-3 py-2 font-semibold text-right">Rasio Bansos</th>
-                        <th className="px-3 py-2 font-semibold text-right">Belum Bekerja</th>
-                        <th className="px-3 py-2 font-semibold text-right">Rusak SD–SMP</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-gray-100">
-                      {(activeQuestion.tabel || []).map((row) => (
-                        <tr key={row.nama_kecamatan}>
-                          <td className="px-3 py-2 font-mono font-bold">#{row.peringkat}</td>
-                          <td className="px-3 py-2 font-medium text-gray-800">{row.nama_kecamatan}</td>
-                          <td className="px-3 py-2 text-right font-mono font-bold text-primary">{row.skor_wsm}</td>
-                          <td className="px-3 py-2 text-right font-mono">{row.rasio_bansos}%</td>
-                          <td className="px-3 py-2 text-right font-mono">{row.belum_bekerja_persen}%</td>
-                          <td className="px-3 py-2 text-right font-mono">{row.kerusakan_sd_smp_persen}%</td>
+                {activeQuestion.id === 'P6' && (
+                  <div className="space-y-4">
+                    <table className="w-full text-xs text-left">
+                      <thead className="bg-gray-50 text-gray-600">
+                        <tr>
+                          <th className="px-3 py-2 font-semibold">ID</th>
+                          <th className="px-3 py-2 font-semibold">Wilayah</th>
+                          <th className="px-3 py-2 font-semibold">Sektor</th>
+                          <th className="px-3 py-2 font-semibold">Temuan / Insight</th>
+                          <th className="px-3 py-2 font-semibold">Usulan Rekomendasi</th>
+                          <th className="px-3 py-2 font-semibold">Rule</th>
                         </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                )}
+                      </thead>
+                      <tbody className="divide-y divide-gray-100">
+                        {(activeQuestion.tabel || []).map((row) => (
+                          <tr key={row.id_temuan}>
+                            <td className="px-3 py-2 font-mono font-semibold">{row.id_temuan}</td>
+                            <td className="px-3 py-2 font-medium text-gray-800">{row.wilayah}</td>
+                            <td className="px-3 py-2 text-gray-600">{row.sektor}</td>
+                            <td className="px-3 py-2 text-gray-700">{row.hasil_temuan}</td>
+                            <td className="px-3 py-2 text-gray-700">{row.rekomendasi_kegiatan}</td>
+                            <td className="px-3 py-2">
+                              <Badge variant="neutral" size="xs">{row.dasar_rule}</Badge>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
 
-                {activeQuestion.id === 'P5' && (
-                  <table className="w-full text-xs text-left">
-                    <thead className="bg-gray-50 text-gray-600">
-                      <tr>
-                        <th className="px-3 py-2 font-semibold">Kelurahan</th>
-                        <th className="px-3 py-2 font-semibold">Kecamatan</th>
-                        <th className="px-3 py-2 font-semibold">Indikator Terdeteksi</th>
-                        <th className="px-3 py-2 font-semibold text-right">Jumlah Flag</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-gray-100">
-                      {(activeQuestion.tabel || []).map((row) => (
-                        <tr key={row.kode_wilayah}>
-                          <td className="px-3 py-2 font-medium text-gray-800">{row.nama_sumber}</td>
-                          <td className="px-3 py-2 text-gray-600">{row.kecamatan_induk}</td>
-                          <td className="px-3 py-2 text-amber-700 font-medium">{row.indikator_terdeteksi}</td>
-                          <td className="px-3 py-2 text-right font-mono">{row.jumlah_kondisi_terdeteksi}</td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
+                    {(activeQuestion.kesimpulan_sections || []).length > 0 && (
+                      <div className="p-3.5 bg-slate-50 border-t border-gray-100 space-y-1.5">
+                        <p className="text-xs font-bold text-gray-900">Kesimpulan Otomatis:</p>
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
+                          {activeQuestion.kesimpulan_sections.map((sec) => (
+                            <div key={sec.bagian} className="rounded-lg bg-white border border-gray-200 p-2.5">
+                              <span className="font-semibold text-gray-900">{sec.bagian}: </span>
+                              <span className="text-gray-700">{sec.kesimpulan}</span>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                  </div>
                 )}
               </div>
 

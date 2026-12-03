@@ -28,6 +28,11 @@ import { ErrorState } from '@/components/ui/ErrorState'
 import { AreaTrendChart } from '@/components/charts/AreaTrendChart'
 import { MapChoropleth } from '@/components/map/MapChoropleth'
 import { MapLegend } from '@/components/map/MapLegend'
+import {
+  ALL_MAP_INDICATOR_KEYS,
+  MAP_INDICATORS,
+  computeWilayahMetrics,
+} from '@/components/map/mapIndicators'
 import { cn } from '@/utils/cn'
 import { MLSummaryCard } from './MLSummaryCard'
 
@@ -45,6 +50,27 @@ export function DashboardPage() {
   const { isAppLoaded } = useUIStore()
   const [hasEntered, setHasEntered] = useState(isAppLoaded)
   const [selectedYear, setSelectedYear] = useState('2025')
+  const [selectedKecamatanId, setSelectedKecamatanId] = useState(null)
+  const [selectedMapIndicators, setSelectedMapIndicators] = useState(
+    ALL_MAP_INDICATOR_KEYS
+  )
+
+  const isAllMapIndicators =
+    selectedMapIndicators.length === ALL_MAP_INDICATOR_KEYS.length
+
+  const handleToggleAllMapIndicators = () => {
+    setSelectedMapIndicators(ALL_MAP_INDICATOR_KEYS)
+  }
+
+  const handleToggleMapIndicator = (key) => {
+    setSelectedMapIndicators((prev) => {
+      if (prev.includes(key)) {
+        if (prev.length === 1) return prev
+        return prev.filter((k) => k !== key)
+      }
+      return ALL_MAP_INDICATOR_KEYS.filter((k) => k === key || prev.includes(k))
+    })
+  }
 
   // Smooth entrance synchronization
   React.useEffect(() => {
@@ -230,38 +256,70 @@ export function DashboardPage() {
                   </div>
 
                   {/* Panel Ringkasan Tren (Kanan Grafik) */}
-                  <div className="w-full md:w-52 shrink-0 rounded-xl bg-[#f3f6fc] p-3.5 flex flex-col justify-center space-y-2.5 border border-blue-100/70">
+                  <div className="w-full md:w-60 shrink-0 rounded-xl bg-[#f3f6fc] p-3.5 flex flex-col justify-center space-y-2.5 border border-blue-100/70">
                     <h4 className="text-xs font-bold text-gray-800 flex items-center gap-1.5">
                       <TrendingUp className="w-3.5 h-3.5 text-primary" /> Ringkasan Tren
                     </h4>
                     <div className="space-y-2">
                       {trendQuery.data?.summary?.map((item, idx) => {
-                        const badgeColors = [
-                          'bg-rose-100 text-rose-600',
-                          'bg-blue-100 text-blue-600',
-                          'bg-emerald-100 text-emerald-600',
-                          'bg-amber-100 text-amber-600',
-                        ][idx % 4]
+                        const matchedSeries =
+                          trendQuery.data?.series?.find((s) => s.name === item.name) ||
+                          trendQuery.data?.series?.[idx]
+                        const seriesColor =
+                          item.color ||
+                          matchedSeries?.color ||
+                          ['#2160A6', '#F59E0B', '#10B981'][idx % 3]
+                        const colorDesc =
+                          item.colorLabel ||
+                          {
+                            '#2160A6': 'Garis Biru',
+                            '#F59E0B': 'Garis Kuning',
+                            '#10B981': 'Garis Hijau',
+                          }[seriesColor.toUpperCase()] ||
+                          'Garis Grafik'
                         return (
                           <div
                             key={idx}
-                            className="flex items-center gap-2.5 p-2 rounded-lg bg-white/80 border border-white"
+                            className="flex items-center gap-2.5 p-2 rounded-lg bg-white/90 border border-white"
                           >
-                            <span className={`w-7 h-7 rounded-full flex items-center justify-center shrink-0 ${badgeColors}`}>
+                            <span
+                              className="w-7 h-7 rounded-full flex items-center justify-center shrink-0"
+                              style={{
+                                backgroundColor: `${seriesColor}1A`,
+                                color: seriesColor,
+                              }}
+                            >
                               {item.direction === 'down' ? (
                                 <TrendingDown className="w-3.5 h-3.5" />
                               ) : (
                                 <TrendingUp className="w-3.5 h-3.5" />
                               )}
                             </span>
-                            <div className="min-w-0">
-                              <p className="text-xs font-semibold text-gray-800 truncate">{item.name}</p>
-                              <p className="text-[11px] text-gray-500 truncate">{item.label}</p>
+                            <div className="min-w-0 flex-1">
+                              <div className="flex items-center gap-1.5">
+                                <span
+                                  className="w-2 h-2 rounded-full shrink-0"
+                                  style={{ backgroundColor: seriesColor }}
+                                />
+                                <p className="text-xs font-semibold text-gray-800 truncate">
+                                  {item.name}
+                                </p>
+                              </div>
+                              <p className="text-[11px] text-gray-500 truncate mt-0.5">
+                                {colorDesc} • {item.label}
+                              </p>
                             </div>
                           </div>
                         )
                       })}
                     </div>
+                    {typeof trendQuery.data?.pop_pct === 'number' && (
+                      <p className="text-[11px] text-gray-500 pt-2 border-t border-blue-100/80 leading-snug">
+                        Penduduk {trendQuery.data.pop_pct >= 0 ? '+' : ''}
+                        {trendQuery.data.pop_pct.toFixed(2).replace('.', ',')}% •{' '}
+                        {Number(trendQuery.data.total_imunisasi || 0).toLocaleString('id-ID')} bayi terimunisasi
+                      </p>
+                    )}
                   </div>
                 </>
               )}
@@ -431,7 +489,7 @@ export function DashboardPage() {
         </CardContent>
       </Card>
 
-      {/* 6. Peta Wilayah Sebaran Kerentanan & Prioritas (WSM) — Side-by-Side Sesuai Mockup Figma */}
+      {/* 6. Peta Wilayah Sebaran Kerentanan Sosial & Rasio Bansos — Side-by-Side Sesuai Mockup Figma */}
       <Card
         className={cn(
           'overflow-hidden transition-all duration-300',
@@ -444,7 +502,7 @@ export function DashboardPage() {
               Peta Wilayah Prioritas & Kerentanan Sosial
             </CardTitle>
             <p className="text-xs text-gray-500 mt-0.5">
-              Peta choropleth 7 kecamatan Kota Dumai berdasarkan skor Weighted Sum Model (WSM)
+              Peta interaktif OpenStreetMap 7 kecamatan Kota Dumai berdasarkan rasio penerima BANSOS dan indikator kerentanan sosial
             </p>
           </div>
 
@@ -462,7 +520,7 @@ export function DashboardPage() {
           </div>
         </CardHeader>
 
-        <CardContent className="p-4 sm:p-6">
+        <CardContent className="p-4 sm:p-6 space-y-5">
           {mapDataQuery.isLoading || geoQuery.isLoading ? (
             <div className="h-[460px] w-full flex flex-col items-center justify-center bg-slate-50 rounded-xl space-y-3">
               <div className="w-10 h-10 border-4 border-primary border-t-transparent rounded-full animate-spin" />
@@ -479,19 +537,141 @@ export function DashboardPage() {
               />
             </div>
           ) : (
-            <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-center">
-              <div className="lg:col-span-8">
-                <MapChoropleth
-                  geojson={geoQuery.data}
-                  wilayahData={mapDataQuery.data?.wilayah || []}
-                  selectedYear={selectedYear}
-                  height="440px"
-                />
-              </div>
-              <div className="lg:col-span-4">
-                <MapLegend wilayahList={mapDataQuery.data?.wilayah || []} />
-              </div>
-            </div>
+            (() => {
+              const rawWilayah = mapDataQuery.data?.wilayah || []
+              const enrichedWilayah = computeWilayahMetrics(
+                rawWilayah,
+                selectedMapIndicators
+              )
+              const sortedWilayah = [...enrichedWilayah].sort(
+                (a, b) => (a.computedRank ?? 99) - (b.computedRank ?? 99)
+              )
+              const detailWilayah =
+                (selectedKecamatanId &&
+                  enrichedWilayah.find(
+                    (w) =>
+                      (w.id || w.nama || '').toLowerCase().replace(/\s+/g, '-') ===
+                      selectedKecamatanId
+                  )) ||
+                sortedWilayah[0] ||
+                null
+
+              return (
+                <>
+                  <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-center">
+                    <div className="lg:col-span-8">
+                      <MapChoropleth
+                        geojson={geoQuery.data}
+                        wilayahData={rawWilayah}
+                        selectedYear={selectedYear}
+                        selectedId={selectedKecamatanId}
+                        selectedIndicators={selectedMapIndicators}
+                        onToggleIndicator={handleToggleMapIndicator}
+                        onToggleAllIndicators={handleToggleAllMapIndicators}
+                        onSelectKecamatan={(wil) =>
+                          setSelectedKecamatanId(wil ? wil.id : null)
+                        }
+                        height="460px"
+                      />
+                    </div>
+                    <div className="lg:col-span-4">
+                      <MapLegend
+                        wilayahList={rawWilayah}
+                        selectedId={selectedKecamatanId}
+                        selectedIndicators={selectedMapIndicators}
+                        onSelectKecamatan={(wil) =>
+                          setSelectedKecamatanId(wil ? wil.id : null)
+                        }
+                      />
+                    </div>
+                  </div>
+
+                  {/* Detail Peta Lengkap Semua Indikator untuk Wilayah Terpilih */}
+                  {detailWilayah && (
+                    <div className="rounded-xl border border-slate-200/90 bg-slate-50/70 p-4 space-y-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div>
+                          <div className="flex items-center gap-2">
+                            <h4 className="text-sm font-bold text-gray-900">
+                              Detail Indikator: Kecamatan {detailWilayah.nama}
+                            </h4>
+                            <span className="inline-flex items-center rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-700">
+                              #{detailWilayah.computedRank ?? detailWilayah.prioritas}{' '}
+                              {detailWilayah.computedKategori ?? detailWilayah.kategori}
+                            </span>
+                          </div>
+                          <p className="text-[11px] text-gray-500 mt-0.5">
+                            {selectedKecamatanId
+                              ? 'Menampilkan rincian seluruh indikator sektoral untuk kecamatan terpilih.'
+                              : 'Menampilkan rincian seluruh indikator untuk peringkat #1. Klik kecamatan lain di peta atau legenda untuk mengganti.'}
+                          </p>
+                        </div>
+
+                        {selectedKecamatanId && (
+                          <button
+                            type="button"
+                            onClick={() => setSelectedKecamatanId(null)}
+                            className="text-xs font-medium text-primary hover:underline"
+                          >
+                            Reset Pilihan Wilayah
+                          </button>
+                        )}
+                      </div>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+                        {MAP_INDICATORS.map((ind) => {
+                          const isHighlighted =
+                            !isAllMapIndicators && selectedMapIndicators.includes(ind.key)
+                          const rows = ind.getDetails(detailWilayah)
+                          return (
+                            <div
+                              key={ind.key}
+                              className={cn(
+                                'rounded-lg border p-3 bg-white transition-colors',
+                                isHighlighted
+                                  ? 'border-blue-300 ring-1 ring-blue-100'
+                                  : 'border-slate-200/80'
+                              )}
+                            >
+                              <div className="flex items-center justify-between gap-2 mb-1.5">
+                                <span
+                                  className={cn(
+                                    'text-xs font-bold',
+                                    isHighlighted ? 'text-primary' : 'text-gray-900'
+                                  )}
+                                >
+                                  {ind.label}
+                                </span>
+                                {isHighlighted && (
+                                  <span className="text-[10px] font-semibold text-primary bg-blue-50 px-1.5 py-0.5 rounded">
+                                    Aktif
+                                  </span>
+                                )}
+                              </div>
+                              <div className="space-y-1">
+                                {rows.map((row) => (
+                                  <div
+                                    key={row.label}
+                                    className="flex items-baseline justify-between gap-2 text-[11px]"
+                                  >
+                                    <span className="text-gray-500 shrink-0">
+                                      {row.label}:
+                                    </span>
+                                    <span className="font-semibold text-gray-800 text-right">
+                                      {row.value}
+                                    </span>
+                                  </div>
+                                ))}
+                              </div>
+                            </div>
+                          )
+                        })}
+                      </div>
+                    </div>
+                  )}
+                </>
+              )
+            })()
           )}
         </CardContent>
       </Card>

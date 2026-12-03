@@ -9,7 +9,7 @@ from django.http import JsonResponse
 from rest_framework.decorators import api_view, permission_classes
 from rest_framework.permissions import IsAuthenticated
 
-REGIONAL_DATA_CACHE_KEY = "dashboard:regional_data:v2"
+REGIONAL_DATA_CACHE_KEY = "dashboard:regional_data:v3"
 REGIONAL_DATA_CACHE_TTL = 60
 
 
@@ -28,15 +28,6 @@ def number(value):
     return float(value or 0)
 
 
-def _min_max_norm(values):
-    if not values:
-        return []
-    lo, hi = min(values), max(values)
-    if hi == lo:
-        return [0.0 for _ in values]
-    return [(v - lo) / (hi - lo) for v in values]
-
-
 def get_regional_data():
     """
     Mengambil agregat lintas sektor per kecamatan (7 kecamatan) dalam satu query CTE:
@@ -46,7 +37,7 @@ def get_regional_data():
     - Tenaga Kerja (pekerjaan_penduduk)
     - Pendidikan SD-SMP (sekolah + kerusakan_sarana_pendidikan)
     - Fasilitas Kesehatan & Imunisasi (fasilitas_kesehatan + imunisasi)
-    Sekaligus menghitung skor Weighted Sum Model (WSM) dan peringkat prioritas wilayah.
+    Sekaligus mengurutkan peringkat wilayah berdasarkan rasio penerima BANSOS.
     """
 
     cached = cache.get(REGIONAL_DATA_CACHE_KEY)
@@ -235,23 +226,12 @@ def get_regional_data():
             "persen_rusak_sd_smp": round(persen_rusak_sd_smp, 2),
         })
 
-    # Hitung skor Weighted Sum Model (WSM) untuk peringkat prioritas wilayah (perhitungan).
+    # Urutkan peringkat wilayah berdasarkan rasio penerima BANSOS tertinggi.
     if result:
-        n_bansos = _min_max_norm([r["rasio_penerima_bansos"] for r in result])
-        n_kerja = _min_max_norm([r["persen_belum_bekerja"] for r in result])
-        n_sd = _min_max_norm([r["persen_rusak_sd_smp"] for r in result])
-        n_disab = _min_max_norm([r["disabilitas_per_1000"] for r in result])
-
-        for idx, row in enumerate(result):
-            wsm = (
-                0.30 * n_bansos[idx]
-                + 0.25 * n_kerja[idx]
-                + 0.25 * n_sd[idx]
-                + 0.20 * n_disab[idx]
-            ) * 100
-            row["skor_wsm"] = round(wsm, 2)
-
-        ranked = sorted(result, key=lambda r: (-r["skor_wsm"], -r["rasio_penerima_bansos"]))
+        ranked = sorted(
+            result,
+            key=lambda r: (-r["rasio_penerima_bansos"], -r["persen_belum_bekerja"]),
+        )
         for rank_idx, row in enumerate(ranked, start=1):
             row["prioritas"] = rank_idx
             if rank_idx <= 2:
@@ -410,36 +390,34 @@ def dashboard_trend(request):
                 "data": [row["persen_belum_bekerja"] for row in ordered],
                 "color": "#10B981",
             },
-            {
-                "name": "Skor Prioritas WSM",
-                "data": [row["skor_wsm"] for row in ordered],
-                "color": "#EF4444",
-            },
         ],
         "summary": [
             {
-                "name": "Bansos & Sosial",
+                "name": "Rasio Bansos (%)",
+                "color": "#2160A6",
+                "colorLabel": "Garis Biru",
                 "direction": "up" if avg_bansos >= 20 else "down",
                 "label": f"Rata-rata {avg_bansos:.1f}% dari penduduk".replace(".", ","),
             },
             {
-                "name": "Pendidikan (SD–SMP)",
+                "name": "Kerusakan SD–SMP (%)",
+                "color": "#F59E0B",
+                "colorLabel": "Garis Kuning",
                 "direction": "up" if avg_sd >= 40 else "down",
                 "label": f"Rata-rata rusak {avg_sd:.1f}%".replace(".", ","),
             },
             {
-                "name": "Tenaga Kerja",
+                "name": "Belum/Tidak Bekerja (%)",
+                "color": "#10B981",
+                "colorLabel": "Garis Hijau",
                 "direction": "up" if avg_belum_kerja >= 40 else "down",
-                "label": f"Belum bekerja {avg_belum_kerja:.1f}%".replace(".", ","),
-            },
-            {
-                "name": "Kesehatan & Penduduk",
-                "direction": "up" if pop_pct >= 0 else "down",
-                "label": f"Penduduk {pop_pct:+.2f}% • {int(total_imun):,} imunisasi".replace(",", "."),
+                "label": f"Rata-rata {avg_belum_kerja:.1f}% tenaga kerja".replace(".", ","),
             },
         ],
         "total_2023": total_2023,
         "total_2024": total_2024,
+        "pop_pct": round(pop_pct, 2),
+        "total_imunisasi": int(total_imun),
     })
 
 
@@ -499,14 +477,13 @@ def dashboard_top_insight(request):
             "text": "Belum ada data sektoral pada tingkat kecamatan yang dapat dibandingkan.",
         })
 
-    top_wsm = min(data, key=lambda row: row["prioritas"])
+    top_wilayah = min(data, key=lambda row: row["prioritas"])
 
     return JsonResponse({
-        "title": f"Top Insight • Prioritas Wilayah #1 (WSM): {top_wsm['nama']}",
+        "title": f"Top Insight • Rasio BANSOS Tertinggi: {top_wilayah['nama']}",
         "text": (
-            f"Kecamatan {top_wsm['nama']} mencatat skor prioritas WSM tertinggi ({top_wsm['skor_wsm']:.1f}) "
-            f"dengan rasio pencatatan BANSOS {top_wsm['rasio_penerima_bansos']:.1f}%, "
-            f"belum/tidak bekerja {top_wsm['persen_belum_bekerja']:.1f}%, dan kerusakan SD–SMP {top_wsm['persen_rusak_sd_smp']:.1f}%. "
+            f"Kecamatan {top_wilayah['nama']} memiliki rasio pencatatan BANSOS tertinggi ({top_wilayah['rasio_penerima_bansos']:.1f}%), "
+            f"proporsi belum/tidak bekerja {top_wilayah['persen_belum_bekerja']:.1f}%, dan kerusakan SD–SMP {top_wilayah['persen_rusak_sd_smp']:.1f}%. "
             f"Model AI K-Means mengelompokkan 11 kelurahan ke C1 (BANSOS/disabilitas di atas prediksi penduduk) dan 25 ke C2."
         ),
     })
@@ -561,15 +538,15 @@ def dashboard_map(request):
 
     return JsonResponse({
         "wilayah": data,
-        "indikator": "skor_wsm",
+        "indikator": "rasio_penerima_bansos",
         "keterangan": (
-            "Peta sebaran peringkat prioritas wilayah berbasis perhitungan Weighted Sum Model (WSM) "
-            "dari rasio BANSOS, tenaga kerja (belum/tidak bekerja), kerusakan SD–SMP, dan disabilitas."
+            "Peta sebaran rasio penerima BANSOS (PBI-JK, PKH, Sembako) terhadap jumlah penduduk "
+            "beserta proporsi tenaga kerja (belum/tidak bekerja), kerusakan SD–SMP, dan disabilitas per kecamatan."
         ),
     })
 
 
-GEO_CACHE_KEY = "dashboard:geo_kecamatan:v1"
+GEO_CACHE_KEY = "dashboard:geo_kecamatan:v2"
 
 
 @api_view(["GET"])

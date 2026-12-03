@@ -1,10 +1,18 @@
-import React from 'react'
+import React, { useMemo, useState } from 'react'
 import { Bar } from 'react-chartjs-2'
 import { Card, CardContent } from '@/components/ui/Card'
 import '@/components/charts/chartSetup'
 
 const formatNumber = (value, maxDigits = 1) =>
   Number(value || 0).toLocaleString('id-ID', { maximumFractionDigits: maxDigits })
+
+const SHORT_LABELS = {
+  'Penerima Bantuan PBI-JK': 'PBI-JK',
+  'Penerima Bantuan PKH': 'PKH',
+  'Penerima Bantuan Sembako': 'Sembako',
+  'Jumlah Penyandang Disabilitas': 'Disabilitas',
+  'Jumlah Penduduk': 'Penduduk',
+}
 
 export function InsightTrendsChart({
   distribusiCluster = {},
@@ -13,6 +21,9 @@ export function InsightTrendsChart({
   kependudukan = {},
   tenagaKerja = {},
 }) {
+  // Default 'normalized' agar indikator berjumlah kecil (Disabilitas/PKH) tidak tenggelam oleh Jumlah Penduduk
+  const [scaleMode, setScaleMode] = useState('normalized')
+
   const milestones = [
     {
       label: 'Klaster C1 (AI)',
@@ -43,59 +54,161 @@ export function InsightTrendsChart({
     },
   ]
 
-  const chartData = {
-    labels: perbandinganIndikator.map((item) => item.nama),
-    datasets: [
-      {
-        label: 'Rata-rata C1 (Lebih Tinggi)',
-        data: perbandinganIndikator.map((item) => Number(item.rata_rata_c1 || 0)),
-        backgroundColor: '#2663a3',
-        borderRadius: 6,
-      },
-      {
-        label: 'Rata-rata C2 (Lebih Rendah)',
-        data: perbandinganIndikator.map((item) => Number(item.rata_rata_c2 || 0)),
-        backgroundColor: '#10b981',
-        borderRadius: 6,
-      },
-    ],
-  }
+  const preparedItems = useMemo(() => {
+    return perbandinganIndikator.map((item) => {
+      const c1Raw = Number(item.rata_rata_c1 || 0)
+      const c2Raw = Number(item.rata_rata_c2 || 0)
+      const maxVal = Math.max(c1Raw, c2Raw, 0)
+      const c1Rel = maxVal > 0 ? Number(((c1Raw / maxVal) * 100).toFixed(1)) : 0
+      const c2Rel = maxVal > 0 ? Number(((c2Raw / maxVal) * 100).toFixed(1)) : 0
 
-  const chartOptions = {
-    responsive: true,
-    maintainAspectRatio: false,
-    plugins: {
-      legend: {
-        position: 'top',
-        labels: { font: { family: "'Inter', sans-serif", size: 11 }, color: '#374151' },
+      return {
+        ...item,
+        shortName: SHORT_LABELS[item.nama] || item.nama,
+        c1Raw,
+        c2Raw,
+        c1Rel,
+        c2Rel,
+      }
+    })
+  }, [perbandinganIndikator])
+
+  const isNormalized = scaleMode === 'normalized'
+
+  const chartData = useMemo(
+    () => ({
+      labels: preparedItems.map((item) => item.shortName),
+      datasets: [
+        {
+          label: 'Rata-rata C1 (Lebih Tinggi)',
+          data: preparedItems.map((item) => (isNormalized ? item.c1Rel : item.c1Raw)),
+          backgroundColor: '#2663a3',
+          borderRadius: 6,
+          barPercentage: 0.72,
+          categoryPercentage: 0.68,
+        },
+        {
+          label: 'Rata-rata C2 (Lebih Rendah)',
+          data: preparedItems.map((item) => (isNormalized ? item.c2Rel : item.c2Raw)),
+          backgroundColor: '#10b981',
+          borderRadius: 6,
+          barPercentage: 0.72,
+          categoryPercentage: 0.68,
+        },
+      ],
+    }),
+    [preparedItems, isNormalized]
+  )
+
+  const chartOptions = useMemo(
+    () => ({
+      responsive: true,
+      maintainAspectRatio: false,
+      interaction: {
+        mode: 'index',
+        intersect: false,
       },
-    },
-    scales: {
-      y: {
-        beginAtZero: true,
-        grid: { color: '#F1F5F9' },
-        ticks: { font: { family: "'Inter', sans-serif", size: 10 }, color: '#6B7280' },
+      plugins: {
+        legend: {
+          position: 'top',
+          align: 'end',
+          labels: {
+            boxWidth: 10,
+            boxHeight: 10,
+            usePointStyle: true,
+            font: { family: "'Inter', sans-serif", size: 11 },
+            color: '#374151',
+          },
+        },
+        tooltip: {
+          backgroundColor: '#1F2937',
+          padding: 10,
+          cornerRadius: 8,
+          titleFont: { family: "'Inter', sans-serif", size: 12 },
+          bodyFont: { family: "'Inter', sans-serif", size: 11 },
+          callbacks: {
+            title: (items) => {
+              const idx = items?.[0]?.dataIndex ?? 0
+              return preparedItems[idx]?.nama || items?.[0]?.label || ''
+            },
+            label: (context) => {
+              const idx = context.dataIndex
+              const row = preparedItems[idx]
+              if (!row) return ''
+              const isC1 = context.datasetIndex === 0
+              const rawVal = isC1 ? row.c1Raw : row.c2Raw
+              const relVal = isC1 ? row.c1Rel : row.c2Rel
+              return ` ${isC1 ? 'Klaster C1' : 'Klaster C2'}: ${formatNumber(rawVal, 1)} jiwa (${formatNumber(relVal, 1)}% skala relatif)`
+            },
+          },
+        },
       },
-      x: {
-        grid: { display: false },
-        ticks: { font: { family: "'Inter', sans-serif", size: 10 }, color: '#4B5563' },
+      scales: {
+        y: {
+          beginAtZero: true,
+          suggestedMax: isNormalized ? 105 : undefined,
+          grid: { color: '#F1F5F9' },
+          ticks: {
+            font: { family: "'Inter', sans-serif", size: 10 },
+            color: '#6B7280',
+            callback: (value) =>
+              isNormalized ? `${value}%` : Number(value).toLocaleString('id-ID'),
+          },
+        },
+        x: {
+          grid: { display: false },
+          ticks: {
+            font: { family: "'Inter', sans-serif", size: 11 },
+            color: '#374151',
+          },
+        },
       },
-    },
-  }
+    }),
+    [preparedItems, isNormalized]
+  )
 
   return (
     <Card className="border border-gray-200/90 rounded-2xl bg-white shadow-2xs">
       <CardContent className="p-5 space-y-5">
-        <div>
-          <h2 className="text-sm sm:text-base font-bold text-gray-900">
-            Ringkasan Tren & Indikator Utama Kota Dumai
-          </h2>
-          <p className="text-xs text-gray-500 mt-0.5">
-            Angka ringkas hasil model AI K-Means serta perhitungan data sektoral Kota Dumai
-          </p>
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div>
+            <h2 className="text-sm sm:text-base font-bold text-gray-900">
+              Ringkasan Tren & Indikator Utama Kota Dumai
+            </h2>
+            <p className="text-xs text-gray-500 mt-0.5">
+              Angka ringkas hasil model AI K-Means serta perhitungan data sektoral Kota Dumai
+            </p>
+          </div>
+
+          {perbandinganIndikator.length > 0 && (
+            <div className="inline-flex self-start sm:self-auto rounded-lg border border-gray-200 bg-gray-50 p-0.5 text-[11px] font-medium">
+              <button
+                type="button"
+                onClick={() => setScaleMode('normalized')}
+                className={`rounded-md px-2.5 py-1 transition-colors ${
+                  isNormalized
+                    ? 'bg-white text-primary font-semibold shadow-2xs'
+                    : 'text-gray-600 hover:text-gray-900'
+                }`}
+              >
+                Skala Seimbang (%)
+              </button>
+              <button
+                type="button"
+                onClick={() => setScaleMode('raw')}
+                className={`rounded-md px-2.5 py-1 transition-colors ${
+                  !isNormalized
+                    ? 'bg-white text-primary font-semibold shadow-2xs'
+                    : 'text-gray-600 hover:text-gray-900'
+                }`}
+              >
+                Nilai Asli (Jiwa)
+              </button>
+            </div>
+          )}
         </div>
 
-        {/* Horizontal Milestone Strip (Sesuai Mockup Figma Insight) */}
+        {/* Horizontal Milestone Strip */}
         <div className="grid grid-cols-2 sm:grid-cols-5 gap-4 py-3 px-2 bg-slate-50/70 rounded-xl border border-gray-100 text-center">
           {milestones.map((m) => (
             <div key={m.label} className="flex flex-col items-center gap-1.5">
@@ -107,9 +220,45 @@ export function InsightTrendsChart({
           ))}
         </div>
 
-        {perbandinganIndikator.length > 0 && (
-          <div style={{ height: 220 }}>
-            <Bar data={chartData} options={chartOptions} />
+        {preparedItems.length > 0 && (
+          <div className="space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-gray-500">
+              <span>
+                {isNormalized
+                  ? 'Perbandingan rasio C1 vs C2 dinormalisasi (0–100% terhadap nilai tertinggi per indikator) agar seluruh indikator seimbang.'
+                  : 'Nilai rata-rata asli per kelurahan (jiwa) pada Klaster C1 dan C2.'}
+              </span>
+            </div>
+
+            <div style={{ height: 240 }}>
+              <Bar data={chartData} options={chartOptions} />
+            </div>
+
+            {/* Ringkasan Nilai Asli di Bawah Grafik */}
+            <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 pt-2 border-t border-gray-100">
+              {preparedItems.map((item) => (
+                <div
+                  key={item.kolom || item.nama}
+                  className="rounded-lg bg-slate-50/80 border border-slate-100 px-2.5 py-2 text-[11px]"
+                >
+                  <p className="font-semibold text-gray-800 truncate" title={item.nama}>
+                    {item.shortName}
+                  </p>
+                  <div className="mt-1 flex items-center justify-between text-gray-600">
+                    <span>C1:</span>
+                    <span className="font-mono font-semibold text-[#2663a3]">
+                      {formatNumber(item.c1Raw, 1)}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between text-gray-600">
+                    <span>C2:</span>
+                    <span className="font-mono font-semibold text-emerald-600">
+                      {formatNumber(item.c2Raw, 1)}
+                    </span>
+                  </div>
+                </div>
+              ))}
+            </div>
           </div>
         )}
       </CardContent>

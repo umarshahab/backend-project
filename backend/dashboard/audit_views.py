@@ -286,7 +286,7 @@ def _ensure_initial_system_logs():
     record_system_log(
         level="INFO",
         source="Policy-Engine",
-        message="Modul klaster K-Means & kalkulasi prioritas WSM aktif.",
+        message="Modul klaster K-Means & analisis statistik sektoral aktif.",
     )
     record_system_log(
         level="INFO",

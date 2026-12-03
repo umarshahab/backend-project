@@ -11,13 +11,17 @@ export function AreaTrendChart({ data, height = 260 }) {
     )
   }
 
+  const hasPercentSeries = data.series.some((item) =>
+    String(item.name || '').includes('%')
+  )
+
   const chartData = {
     labels: data.years,
     datasets: data.series.map((item) => ({
       label: item.name,
       data: item.data,
       borderColor: item.color,
-      backgroundColor: item.color + '33', // 20% opacity for stacked fill
+      backgroundColor: item.color + '1F', // ~12% opacity for non-stacked area fill
       fill: true,
       tension: 0.35,
       pointRadius: 4,
@@ -57,8 +61,11 @@ export function AreaTrendChart({ data, height = 260 }) {
         cornerRadius: 8,
         callbacks: {
           label: (context) => {
-            const val = context.parsed.y.toLocaleString('id-ID')
-            return ` ${context.dataset.label}: ${val}`
+            const val = Number(context.parsed.y ?? 0).toLocaleString('id-ID', {
+              maximumFractionDigits: 2,
+            })
+            const suffix = String(context.dataset.label || '').includes('%') ? '%' : ''
+            return ` ${context.dataset.label}: ${val}${suffix}`
           },
         },
       },
@@ -74,7 +81,7 @@ export function AreaTrendChart({ data, height = 260 }) {
         },
       },
       y: {
-        stacked: true,
+        stacked: false,
         beginAtZero: true,
         grid: {
           color: '#F1F5F9',
@@ -82,7 +89,8 @@ export function AreaTrendChart({ data, height = 260 }) {
         ticks: {
           font: { family: "'Inter', sans-serif", size: 11 },
           color: '#6B7280',
-          callback: (value) => value.toLocaleString('id-ID'),
+          callback: (value) =>
+            `${value.toLocaleString('id-ID')}${hasPercentSeries ? '%' : ''}`,
         },
       },
     },

@@ -175,11 +175,28 @@ class InsightAndPerformanceTests(SimpleTestCase):
             self.assertEqual(resp1.status_code, 200)
             self.assertEqual(call_count, 2)
             self.assertIn("profil_cluster", resp1.data)
-            self.assertIn("lima_pertanyaan", resp1.data)
-            self.assertEqual(len(resp1.data["lima_pertanyaan"]), 5)
+            self.assertIn("enam_pertanyaan", resp1.data)
+            self.assertEqual(len(resp1.data["enam_pertanyaan"]), 6)
             self.assertEqual(
-                [q["id"] for q in resp1.data["lima_pertanyaan"]],
-                ["P1", "P2", "P3", "P4", "P5"],
+                [q["id"] for q in resp1.data["enam_pertanyaan"]],
+                ["P1", "P2", "P3", "P4", "P5", "P6"],
+            )
+            self.assertEqual(
+                resp1.data["enam_pertanyaan"][0]["metode"],
+                "Integrasi Data dan Statistik Deskriptif",
+            )
+            self.assertEqual(
+                resp1.data["enam_pertanyaan"][4]["metode"],
+                "Gap Analysis dan Rule-Based Screening",
+            )
+            self.assertNotIn("skor_wsm", str(resp1.data["enam_pertanyaan"][4]))
+            for q in resp1.data["enam_pertanyaan"][:4]:
+                self.assertIn("kecamatan_list", q)
+                if q["tabel"]:
+                    self.assertIn("nilai_kecamatan", q["tabel"][0])
+            self.assertEqual(
+                resp1.data["enam_pertanyaan"][5]["metode"],
+                "Rule-Based Recommendation Engine",
             )
 
             resp2 = analysis_overview(self._auth_get("/api/analysis/overview/"))
@@ -420,3 +437,31 @@ class InsightAndPerformanceTests(SimpleTestCase):
         payload = resp.json() if hasattr(resp, "json") else __import__("json").loads(resp.content)
         self.assertEqual(payload.get("type"), "FeatureCollection")
         self.assertEqual(len(payload.get("features", [])), 7)
+
+    def test_p6_engine_recommendations_match_analysis_p6(self):
+        from dashboard.recommendation_views import generate_rekomendasi_p6_engine
+
+        df_kel = _sample_kelurahan_df()
+        regional_rows = [
+            {
+                "kode_wilayah": f"14720{i}",
+                "nama": f"KECAMATAN {i}",
+                "ruang_rusak_sd_smp": 30.0 if i == 1 else 5.0,
+                "total_ruang_sd_smp": 50.0,
+                "persen_rusak_sd_smp": 60.0 if i == 1 else 10.0,
+            }
+            for i in range(1, 8)
+        ]
+
+        with (
+            patch("prediction.data_adapter.execute_query", return_value=df_kel.copy()),
+            patch("dashboard.recommendation_views.get_regional_data", return_value=regional_rows),
+            patch("dashboard.recommendation_views.get_data_pendidikan_sd", return_value=pd.DataFrame()),
+        ):
+            daftar, _ = generate_rekomendasi_p6_engine()
+
+        self.assertGreaterEqual(len(daftar), 1)
+        infra = [d for d in daftar if d["kategori"] == "Infrastruktur"]
+        self.assertEqual(len(infra), 1)
+        self.assertIn("KECAMATAN 1", infra[0]["lokasi"])
+        self.assertEqual(infra[0]["sumber_analisis"], "RULE_BASED_ENGINE_P6")

@@ -28,7 +28,7 @@ from .views import get_regional_data
 
 logger = logging.getLogger(__name__)
 
-INSIGHT_CACHE_KEY = "dashboard:insights:kmeans_d_k2:v3"
+INSIGHT_CACHE_KEY = "dashboard:insights:kmeans_d_k2:v4"
 INSIGHT_CACHE_TTL = 60
 
 INDIKATOR_INSIGHT = {
@@ -395,9 +395,9 @@ def _bangun_kpis_dan_temuan(
 
     try:
         regional = get_regional_data()
-        top_wsm = min(regional, key=lambda r: r.get("prioritas", 99)) if regional else None
+        top_wilayah = min(regional, key=lambda r: r.get("prioritas", 99)) if regional else None
     except Exception:
-        top_wsm = None
+        top_wilayah = None
 
     kpis = {
         "klasterKmeans": {
@@ -452,8 +452,8 @@ def _bangun_kpis_dan_temuan(
                 f"K-Means AI: C1 ({c1_info['jumlah']} kelurahan) memiliki pencatatan BANSOS & disabilitas lebih tinggi dari prediksi penduduk, "
                 f"sedangkan C2 ({c2_info['jumlah']} kelurahan) lebih rendah. "
                 + (
-                    f"Prioritas WSM #1 berada di {top_wsm['nama']} (skor {top_wsm['skor_wsm']})."
-                    if top_wsm else ""
+                    f"Rasio pencatatan BANSOS tertinggi berada di {top_wilayah['nama']} ({_format_id(top_wilayah['rasio_penerima_bansos'])}%)."
+                    if top_wilayah else ""
                 )
             ),
         },
@@ -479,9 +479,12 @@ def _bangun_kpis_dan_temuan(
 
     ringkasan_narasi = (
         f"Klaster AI (K-Means) membagi {len(daftar_kelurahan)} kelurahan menjadi C1 ({c1_info['jumlah']} kelurahan) dan "
-        f"C2 ({c2_info['jumlah']} kelurahan); hanya pengelompokan klaster ini yang memakai AI, sementara prioritas WSM, "
-        f"korelasi, dan deteksi {len(outlier_list)} kelurahan outlier berbasis perhitungan statistik. "
-        + (f"Prioritas WSM #1 adalah {top_wsm['nama']}." if top_wsm else "")
+        f"C2 ({c2_info['jumlah']} kelurahan); hanya pengelompokan klaster ini yang memakai AI, sementara korelasi, "
+        f"deteksi {len(outlier_list)} kelurahan outlier (IQR/Modified Z-Score), dan gap sektor berbasis analisis statistik. "
+        + (
+            f"Rasio pencatatan BANSOS tertinggi berada di {top_wilayah['nama']} ({_format_id(top_wilayah['rasio_penerima_bansos'])}%)."
+            if top_wilayah else ""
+        )
     )
 
     rekomendasi_taktis = [
@@ -508,7 +511,7 @@ def _bangun_kpis_dan_temuan(
     sintesis_kebijakan = {
         "judul": "Kesimpulan & Rekomendasi Utama",
         "ringkasan": ringkasan_narasi,
-        "model": f"{models.get('nama_model')} (AI K-Means + Perhitungan WSM/Statistik)",
+        "model": f"{models.get('nama_model')} (AI K-Means + Analisis Statistik & Gap)",
         "statusModel": models.get("status"),
         "statusAnalisis": "USULAN_BELUM_DIVALIDASI_INSTANSI",
         "metrikUtama": [
@@ -527,7 +530,7 @@ def _bangun_kpis_dan_temuan(
         ],
         "rekomendasiTaktis": rekomendasi_taktis,
         "lokasiUtama": (
-            top_wsm["nama"] if top_wsm else "Kota Dumai"
+            top_wilayah["nama"] if top_wilayah else "Kota Dumai"
         ),
     }
 

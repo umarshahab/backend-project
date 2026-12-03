@@ -24,7 +24,7 @@ export function InsightSintesisCard({ sintesis }) {
       await recommendationsApi.create({
         prioritas: 'Tinggi',
         kategori: 'Sosial',
-        sektor: 'Lintas Sektor (K-Means & WSM)',
+        sektor: 'Lintas Sektor (K-Means & Statistik)',
         lokasi: sintesis?.lokasiUtama || 'Kota Dumai',
         judul: sintesis?.judul || 'Kesimpulan & Rekomendasi Utama Insight',
         deskripsi: sintesis.ringkasan,

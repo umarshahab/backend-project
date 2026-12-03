@@ -109,6 +109,7 @@ export function AnalysisVisualizer({
                 values={values}
                 height={260}
                 label="Jumlah Kelurahan"
+                unit="Kelurahan"
               />
             </div>
 

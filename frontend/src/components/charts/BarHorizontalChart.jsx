@@ -3,7 +3,14 @@ import { Bar } from 'react-chartjs-2'
 import './chartSetup'
 
 export const BarHorizontalChart = forwardRef(function BarHorizontalChart(
-  { labels = [], values = [], height = 240, label = 'Nilai Analitik' },
+  {
+    labels = [],
+    values = [],
+    height = 240,
+    label = 'Nilai Analitik',
+    unit = '',
+    units = null,
+  },
   ref
 ) {
   if (labels.length === 0) {
@@ -51,7 +58,19 @@ export const BarHorizontalChart = forwardRef(function BarHorizontalChart(
         titleFont: { family: "'Plus Jakarta Sans', sans-serif", size: 11, weight: '600' },
         bodyFont: { family: "'Plus Jakarta Sans', sans-serif", size: 11 },
         callbacks: {
-          label: (context) => ` ${context.dataset.label}: ${context.parsed.x.toLocaleString('id-ID')} Jiwa`,
+          label: (context) => {
+            const rawVal = Number(context.parsed.x ?? 0)
+            const formatted = rawVal.toLocaleString('id-ID', {
+              maximumFractionDigits: 3,
+            })
+            const barUnit =
+              Array.isArray(units) && units[context.dataIndex] !== undefined
+                ? units[context.dataIndex]
+                : unit
+            return barUnit
+              ? ` ${context.dataset.label}: ${formatted} ${barUnit}`
+              : ` ${context.dataset.label}: ${formatted}`
+          },
         },
       },
     },

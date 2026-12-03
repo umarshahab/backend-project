@@ -15,6 +15,7 @@ from rest_framework.response import Response
 from .audit import record_activity
 from .models import Recommendation
 from .serializers import RecommendationSerializer
+from .views import get_regional_data
 
 
 from prediction.data_adapter import (
@@ -1850,7 +1851,266 @@ def generate_rekomendasi_disabilitas():
 
 # F. SIMPAN HASIL REKOMENDASI
 
-def simpan_rekomendasi(daftar):
+def _normalize_detail_sekolah(daftar_sekolah):
+    """Normalisasi rincian sekolah SD-SMP yang memiliki ruang kelas rusak."""
+    if isinstance(daftar_sekolah, str):
+        import json
+        daftar_sekolah = json.loads(daftar_sekolah)
+    if not isinstance(daftar_sekolah, list):
+        return []
+
+    detail_sekolah = []
+    for sekolah in daftar_sekolah:
+        if not isinstance(sekolah, dict):
+            continue
+        baik = nilai_angka(sekolah.get("ruang_kelas_baik", 0))
+        ringan = nilai_angka(sekolah.get("rusak_ringan", 0))
+        sedang = nilai_angka(sekolah.get("rusak_sedang", 0))
+        berat = nilai_angka(sekolah.get("rusak_berat", 0))
+        total_rusak = nilai_angka(
+            sekolah.get("total_ruang_rusak", ringan + sedang + berat)
+        )
+        if total_rusak <= 0:
+            continue
+        total_kelas = nilai_angka(
+            sekolah.get("total_ruang_kelas", baik + total_rusak)
+        )
+        persen_rusak = (
+            round(float(sekolah["persen_rusak"]), 2)
+            if sekolah.get("persen_rusak") is not None
+            else (
+                round(100.0 * total_rusak / total_kelas, 2)
+                if total_kelas > 0
+                else 0.0
+            )
+        )
+        detail_sekolah.append({
+            "npsn": str(sekolah.get("npsn", "-") or "-"),
+            "nama_sekolah": str(
+                sekolah.get("nama_sekolah", "Nama tidak tersedia")
+                or "Nama tidak tersedia"
+            ),
+            "jenjang": str(sekolah.get("jenjang", "-") or "-"),
+            "ruang_kelas_baik": baik,
+            "rusak_ringan": ringan,
+            "rusak_sedang": sedang,
+            "rusak_berat": berat,
+            "total_ruang_rusak": total_rusak,
+            "total_ruang_kelas": total_kelas,
+            "persen_rusak": persen_rusak,
+        })
+
+    detail_sekolah.sort(
+        key=lambda item: (
+            -float(item["persen_rusak"]),
+            -int(item["total_ruang_rusak"]),
+            item["nama_sekolah"],
+        )
+    )
+    return detail_sekolah
+
+
+def generate_rekomendasi_p6_engine():
+    """
+    Menghasilkan rekomendasi resmi yang selaras 1:1 dengan
+    Pertanyaan 6 (Rule-Based Recommendation Engine) pada Analisis Data.
+    """
+    df_kelurahan = get_data_kelurahan()
+    if df_kelurahan is None or df_kelurahan.empty:
+        raise ValueError("Data kelurahan tidak tersedia.")
+
+    engine = get_prediction_engine()
+    hasil_cluster = engine.prediksi_kmeans(df_kelurahan)
+    hasil_outlier = deteksi_outlier(df_kelurahan)
+    tinjau_df = hasil_outlier.get("kelurahan_tinjau")
+    if tinjau_df is None:
+        tinjau_df = pd.DataFrame(
+            columns=[
+                "kode_wilayah",
+                "nama_sumber",
+                "kecamatan_induk",
+                "jumlah_kondisi_terdeteksi",
+                "indikator_terdeteksi",
+            ]
+        )
+
+    regional = get_regional_data() or []
+    out_counts_kec = {}
+    for _, o_row in tinjau_df.iterrows():
+        kec = str(o_row.get("kecamatan_induk", "")).upper().strip()
+        if kec:
+            out_counts_kec[kec] = out_counts_kec.get(kec, 0) + 1
+
+    tot_rusak = sum(float(r.get("ruang_rusak_sd_smp") or 0) for r in regional)
+    tot_ruang = sum(float(r.get("total_ruang_sd_smp") or 0) for r in regional)
+    kota_rusak_pct = (100.0 * tot_rusak / tot_ruang) if tot_ruang > 0 else 0.0
+
+    screened_rows = []
+    kode_by_kec = {}
+    for r in regional:
+        nama_kec = str(r.get("nama", "")).upper().strip()
+        kode_by_kec[nama_kec] = str(r.get("kode_wilayah") or nama_kec)
+        gap_kerusakan = round(float(r.get("persen_rusak_sd_smp") or 0) - kota_rusak_pct, 2)
+        screened_rows.append({
+            "nama_kecamatan": nama_kec,
+            "gap_kerusakan_pp": gap_kerusakan,
+            "gap_idl_pp": 0.0,
+            "kelurahan_bertanda": int(out_counts_kec.get(nama_kec, 0)),
+        })
+
+    screened_df = (
+        pd.DataFrame(screened_rows)
+        if screened_rows
+        else pd.DataFrame(
+            columns=["nama_kecamatan", "gap_kerusakan_pp", "gap_idl_pp", "kelurahan_bertanda"]
+        )
+    )
+
+    hasil_engine = rekomendasi_dan_kesimpulan(
+        screened=screened_df,
+        klaster=hasil_cluster,
+        tinjau=tinjau_df,
+    )
+    rekom_df = hasil_engine.get("rekomendasi")
+    if rekom_df is None or rekom_df.empty:
+        return [], int(len(tinjau_df))
+
+    # Ambil rincian sekolah SD-SMP rusak per kecamatan untuk item PENDIDIKAN_GAP
+    sekolah_by_kec = {}
+    try:
+        df_pend = get_data_pendidikan_sd()
+        if df_pend is not None and not df_pend.empty:
+            for _, p_row in df_pend.iterrows():
+                kec_nama = str(p_row.get("nama_kecamatan", "")).upper().strip()
+                sekolah_by_kec[kec_nama] = _normalize_detail_sekolah(
+                    p_row.get("daftar_sekolah", [])
+                )
+    except Exception:
+        pass
+
+    df_profil = df_kelurahan.merge(
+        hasil_cluster[["kode_wilayah", "cluster_d_k2"]],
+        on="kode_wilayah",
+        how="left",
+    )
+    kel_lookup = {}
+    for _, k_row in df_profil.iterrows():
+        nama_s = str(k_row.get("nama_sumber", "")).upper().strip()
+        kel_lookup[nama_s] = k_row
+
+    tinjau_lookup = {}
+    for _, t_row in tinjau_df.iterrows():
+        nama_s = str(t_row.get("nama_sumber", "")).upper().strip()
+        tinjau_lookup[nama_s] = t_row
+
+    daftar = []
+    for _, row in rekom_df.iterrows():
+        id_temuan = str(row["id_temuan"])
+        wilayah = str(row["wilayah"]).upper().strip()
+        tingkat = str(row["tingkat_wilayah"])
+        sektor = str(row["sektor"])
+        hasil_temuan = str(row["hasil_temuan"])
+        rekomendasi_kegiatan = str(row["rekomendasi_kegiatan"])
+        dasar_rule = str(row["dasar_rule"])
+        status_rek = str(row["status_rekomendasi"])
+
+        if dasar_rule == "PENDIDIKAN_GAP":
+            kode_wil = kode_by_kec.get(wilayah, wilayah)
+            detail_sekolah = sekolah_by_kec.get(wilayah, [])
+            rincian_lines = [
+                f"- {s['nama_sekolah']} ({s['jenjang']}): "
+                f"{s['persen_rusak']:.2f}% ({s['total_ruang_rusak']}/{s['total_ruang_kelas']} ruang rusak)"
+                for s in detail_sekolah
+            ]
+            sekolah_text = (
+                "\n\nDaftar sekolah SD-SMP dengan ruang kelas rusak "
+                f"({len(detail_sekolah)} sekolah):\n" + "\n".join(rincian_lines)
+                if rincian_lines
+                else ""
+            )
+            deskripsi = (
+                f"ID Temuan: {id_temuan} ({dasar_rule})\n\n"
+                f"Hasil analisis: {hasil_temuan}{sekolah_text}\n\n"
+                f"Rekomendasi tindak lanjut:\n{rekomendasi_kegiatan}\n\n"
+                f"Status rekomendasi analisis: {status_rek}."
+            )
+            daftar.append({
+                "source_key": f"P6_PENDIDIKAN_GAP:{kode_wil}",
+                "judul": f"{id_temuan} • Verifikasi Kerusakan Ruang Kelas SD-SMP - {wilayah}",
+                "deskripsi": deskripsi,
+                "prioritas": "Tinggi",
+                "kategori": "Infrastruktur",
+                "sektor": "Infrastruktur Pendidikan",
+                "lokasi": f"{wilayah}, Kota Dumai",
+                "dampak": "Mendukung verifikasi kondisi ruang kelas SD-SMP dan telaah kebutuhan pemeliharaan sarana pendidikan.",
+                "target_waktu": "Perlu verifikasi lanjutan",
+                "opd": "Dinas Pendidikan dan Kebudayaan",
+                "confidence": "",
+                "sumber_analisis": "RULE_BASED_ENGINE_P6",
+                "detail_sekolah": detail_sekolah,
+            })
+
+        elif dasar_rule == "OUTLIER_KECAMATAN":
+            kode_wil = kode_by_kec.get(wilayah, wilayah)
+            deskripsi = (
+                f"ID Temuan: {id_temuan} ({dasar_rule})\n\n"
+                f"Hasil analisis: {hasil_temuan}\n\n"
+                f"Rekomendasi tindak lanjut:\n{rekomendasi_kegiatan}\n\n"
+                f"Status rekomendasi analisis: {status_rek}."
+            )
+            daftar.append({
+                "source_key": f"P6_OUTLIER_KECAMATAN:{kode_wil}",
+                "judul": f"{id_temuan} • Penelusuran Outlier Administratif - {wilayah}",
+                "deskripsi": deskripsi,
+                "prioritas": "Sedang",
+                "kategori": "Sosial",
+                "sektor": sektor,
+                "lokasi": f"{wilayah}, Kota Dumai",
+                "dampak": "Mendukung klarifikasi kelengkapan dan konsistensi pencatatan indikator lintas sektor tingkat kecamatan.",
+                "target_waktu": "Perlu verifikasi lanjutan",
+                "opd": "Dinas Sosial & Bappeda",
+                "confidence": "",
+                "sumber_analisis": "RULE_BASED_ENGINE_P6",
+                "detail_sekolah": [],
+            })
+
+        else:
+            # OUTLIER_KELURAHAN
+            k_info = kel_lookup.get(wilayah, {})
+            t_info = tinjau_lookup.get(wilayah, {})
+            kode_wilayah = str(k_info.get("kode_wilayah") or wilayah)
+            kecamatan_induk = str(k_info.get("kecamatan_induk") or "")
+            flags = int(t_info.get("jumlah_kondisi_terdeteksi") or 1)
+            indikator_terdeteksi = str(t_info.get("indikator_terdeteksi") or "-")
+            cluster_ctx = str(k_info.get("cluster_d_k2") or "-")
+
+            deskripsi = (
+                f"ID Temuan: {id_temuan} ({dasar_rule})\n\n"
+                f"Hasil analisis: {hasil_temuan}\n\n"
+                f"Indikator pemicu: {indikator_terdeteksi} ({flags} flag outlier, konteks cluster {cluster_ctx}).\n\n"
+                f"Rekomendasi tindak lanjut:\n{rekomendasi_kegiatan}\n\n"
+                f"Status rekomendasi analisis: {status_rek}."
+            )
+            daftar.append({
+                "source_key": f"OUTLIER_KELURAHAN:{kode_wilayah}",
+                "judul": f"{id_temuan} • Verifikasi Data {wilayah} - {sektor}",
+                "deskripsi": deskripsi,
+                "prioritas": "Tinggi" if flags >= 2 else "Sedang",
+                "kategori": "Sosial",
+                "sektor": sektor,
+                "lokasi": f"{wilayah}, {kecamatan_induk}" if kecamatan_induk else wilayah,
+                "dampak": "Mendukung validasi keakuratan pencatatan data BANSOS/disabilitas di tingkat kelurahan.",
+                "target_waktu": "Perlu verifikasi lanjutan",
+                "opd": "Dinas Sosial",
+                "confidence": "",
+                "sumber_analisis": "RULE_BASED_ENGINE_P6",
+                "detail_sekolah": [],
+            })
+
+    return daftar, int(len(tinjau_df))
+
+
+def simpan_rekomendasi(daftar, *, prune_stale=False):
     """
     Menyimpan atau memperbarui rekomendasi.
 
@@ -1862,12 +2122,14 @@ def simpan_rekomendasi(daftar):
 
     jumlah_dibuat = 0
     jumlah_diperbarui = 0
+    active_keys = []
 
     for item in daftar:
 
         data = item.copy()
 
         source_key = data.pop("source_key")
+        active_keys.append(source_key)
 
         _, created = Recommendation.objects.update_or_create(
             source_key=source_key,
@@ -1880,6 +2142,11 @@ def simpan_rekomendasi(daftar):
         else:
             jumlah_diperbarui += 1
 
+    if prune_stale and active_keys:
+        Recommendation.objects.filter(
+            source_key__isnull=False
+        ).exclude(source_key__in=active_keys).delete()
+
     return {
         "dibuat": jumlah_dibuat,
         "diperbarui": jumlah_diperbarui,
@@ -1889,78 +2156,45 @@ def simpan_rekomendasi(daftar):
 
 def jalankan_generator_rekomendasi():
     """
-    Menjalankan seluruh generator rekomendasi lintas sektor
+    Menjalankan Rule-Based Recommendation Engine (selaras dengan P6 Analisis Data)
     dan menyimpannya ke tabel dashboard_recommendation.
     """
 
     daftar_rekomendasi = []
     jumlah_outlier = 0
-
-    jumlah_per_sektor = {
-        "sosial": 0,
-        "infrastruktur": 0,
-        "fasilitas_kesehatan": 0,
-        "imunisasi": 0,
-        "kemiskinan": 0,
-        "kependudukan": 0,
-        "pendidikan": 0,
-        "penyakit": 0,
-        "disabilitas": 0,
-    }
-
     kesalahan = []
 
-    generator = [
-        ("sosial", "Sosial", generate_rekomendasi_sosial),
-        ("infrastruktur", "Infrastruktur Pendidikan", generate_rekomendasi_infrastruktur),
-        ("fasilitas_kesehatan", "Fasilitas Kesehatan", generate_rekomendasi_fasilitas_kesehatan),
-        ("imunisasi", "Imunisasi", generate_rekomendasi_imunisasi),
-        ("kemiskinan", "Kemiskinan", generate_rekomendasi_kemiskinan),
-        ("kependudukan", "Kependudukan", generate_rekomendasi_kependudukan),
-        ("pendidikan", "Pendidikan", generate_rekomendasi_pendidikan),
-        ("penyakit", "Penyakit", generate_rekomendasi_penyakit),
-        ("disabilitas", "Disabilitas", generate_rekomendasi_disabilitas),
-    ]
-
-    for key, nama_sektor, fungsi in generator:
-        try:
-            hasil = fungsi()
-            if key == "sosial":
-                hasil, jumlah_outlier = hasil
-            if hasil is None:
-                hasil = []
-            daftar_rekomendasi.extend(hasil)
-            jumlah_per_sektor[key] = len(hasil)
-        except Exception as exc:
-            kesalahan.append({
-                "sektor": nama_sektor,
-                "detail": str(exc),
-            })
+    try:
+        daftar_rekomendasi, jumlah_outlier = generate_rekomendasi_p6_engine()
+    except Exception as exc:
+        kesalahan.append({
+            "sektor": "Rule-Based Engine P6",
+            "detail": str(exc),
+        })
 
     with transaction.atomic():
-        hasil_simpan = simpan_rekomendasi(daftar_rekomendasi)
+        hasil_simpan = simpan_rekomendasi(
+            daftar_rekomendasi,
+            prune_stale=bool(daftar_rekomendasi),
+        )
 
     _invalidate_recommendation_cache()
     berhasil = len(kesalahan) == 0
 
+    infra_count = sum(1 for r in daftar_rekomendasi if r.get("kategori") == "Infrastruktur")
+    sosial_count = sum(1 for r in daftar_rekomendasi if r.get("kategori") == "Sosial")
+
     return {
         "success": berhasil,
         "message": (
-            "Seluruh sektor berhasil diproses."
+            "Seluruh rekomendasi P6 berhasil disinkronkan."
             if berhasil
-            else "Generator selesai dengan beberapa sektor gagal."
+            else "Generator selesai dengan kendala."
         ),
         "jumlah_temuan_outlier": jumlah_outlier,
         "jumlah_rekomendasi": len(daftar_rekomendasi),
-        "jumlah_rekomendasi_sosial": jumlah_per_sektor["sosial"],
-        "jumlah_rekomendasi_infrastruktur": jumlah_per_sektor["infrastruktur"],
-        "jumlah_rekomendasi_fasilitas_kesehatan": jumlah_per_sektor["fasilitas_kesehatan"],
-        "jumlah_rekomendasi_imunisasi": jumlah_per_sektor["imunisasi"],
-        "jumlah_rekomendasi_kemiskinan": jumlah_per_sektor["kemiskinan"],
-        "jumlah_rekomendasi_kependudukan": jumlah_per_sektor["kependudukan"],
-        "jumlah_rekomendasi_pendidikan": jumlah_per_sektor["pendidikan"],
-        "jumlah_rekomendasi_penyakit": jumlah_per_sektor["penyakit"],
-        "jumlah_rekomendasi_disabilitas": jumlah_per_sektor["disabilitas"],
+        "jumlah_rekomendasi_sosial": sosial_count,
+        "jumlah_rekomendasi_infrastruktur": infra_count,
         "dibuat": hasil_simpan["dibuat"],
         "diperbarui": hasil_simpan["diperbarui"],
         "kesalahan": kesalahan,

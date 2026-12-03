@@ -261,16 +261,32 @@ export const handlers = [
     return HttpResponse.json({
       years: ['2022', '2023', '2024', '2025'],
       series: [
-        { name: 'Kemiskinan', data: [115000, 108000, 101000, 95000], color: '#F59E0B' },
-        { name: 'Pendidikan', data: [45000, 52000, 58000, 64000], color: '#06B6D4' },
-        { name: 'Tenaga Kerja', data: [70000, 75000, 81000, 89000], color: '#A855F7' },
-        { name: 'Kesehatan', data: [40000, 48000, 55000, 62000], color: '#EC4899' },
+        { name: 'Rasio Bansos (%)', data: [28.4, 24.1, 21.8, 19.5], color: '#2160A6' },
+        { name: 'Kerusakan SD–SMP (%)', data: [35.2, 32.0, 29.4, 26.8], color: '#F59E0B' },
+        { name: 'Belum/Tidak Bekerja (%)', data: [42.1, 41.3, 40.2, 38.9], color: '#10B981' },
       ],
       summary: [
-        { name: 'Kemiskinan', direction: 'down', label: 'Cenderung Menurun', status: 'positive' },
-        { name: 'Pendidikan', direction: 'up', label: 'Cenderung Meningkat', status: 'positive' },
-        { name: 'Tenaga Kerja', direction: 'up', label: 'Cenderung Meningkat', status: 'positive' },
-        { name: 'Kesehatan', direction: 'up', label: 'Cenderung Meningkat', status: 'positive' },
+        {
+          name: 'Rasio Bansos (%)',
+          color: '#2160A6',
+          colorLabel: 'Garis Biru',
+          direction: 'down',
+          label: 'Rata-rata 23,5% dari penduduk',
+        },
+        {
+          name: 'Kerusakan SD–SMP (%)',
+          color: '#F59E0B',
+          colorLabel: 'Garis Kuning',
+          direction: 'down',
+          label: 'Rata-rata rusak 30,9%',
+        },
+        {
+          name: 'Belum/Tidak Bekerja (%)',
+          color: '#10B981',
+          colorLabel: 'Garis Hijau',
+          direction: 'down',
+          label: 'Rata-rata 40,6% tenaga kerja',
+        },
       ],
     })
   }),
